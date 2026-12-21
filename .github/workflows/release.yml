@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: ghcr.io/fillrobs
+  DATABASE_IMAGE: pgvector/pgvector@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+  REDIS_IMAGE: docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+  SYFT_IMAGE: anchore/syft@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
+  TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish release candidate
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    outputs:
+      app-digest: ${{ steps.digests.outputs.app }}
+      web-digest: ${{ steps.digests.outputs.web }}
+      worker-digest: ${{ steps.digests.outputs.worker }}
+      version: ${{ steps.metadata.outputs.version }}
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+
+      - name: Validate release metadata
+        id: metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $tag" >&2
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "short-sha=${GITHUB_SHA:0:7}" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish application image
+        shell: bash
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --push \
+            --file deploy/docker/php/Dockerfile.release \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-app:${GITHUB_REF_NAME}" \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-app:candidate-${GITHUB_SHA::7}" \
+            .
+
+      - name: Build and publish web image
+        shell: bash
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --push \
+            --file deploy/docker/nginx/Dockerfile.release \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-web:${GITHUB_REF_NAME}" \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-web:candidate-${GITHUB_SHA::7}" \
+            .
+
+      - name: Build and publish worker image
+        shell: bash
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=mode=max \
+            --sbom=true \
+            --push \
+            --file deploy/docker/python/Dockerfile.release \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-worker:${GITHUB_REF_NAME}" \
+            --tag "${IMAGE_NAMESPACE}/intelliconops-candidate-worker:candidate-${GITHUB_SHA::7}" \
+            .
+
+      - name: Resolve published image digests
+        id: digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$(docker buildx imagetools inspect "${IMAGE_NAMESPACE}/intelliconops-candidate-app:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')"
+          web="$(docker buildx imagetools inspect "${IMAGE_NAMESPACE}/intelliconops-candidate-web:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')"
+          worker="$(docker buildx imagetools inspect "${IMAGE_NAMESPACE}/intelliconops-candidate-worker:${GITHUB_REF_NAME}" --format '{{.Manifest.Digest}}')"
+          for value in "$app" "$web" "$worker"; do
+            [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]]
+          done
+          echo "app=$app" >>"$GITHUB_OUTPUT"
+          echo "web=$web" >>"$GITHUB_OUTPUT"
+          echo "worker=$worker" >>"$GITHUB_OUTPUT"
+
+      - name: Attest application image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAMESPACE }}/intelliconops-candidate-app
+          subject-digest: ${{ steps.digests.outputs.app }}
+          push-to-registry: true
+
+      - name: Attest web image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAMESPACE }}/intelliconops-candidate-web
+          subject-digest: ${{ steps.digests.outputs.web }}
+          push-to-registry: true
+
+      - name: Attest worker image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE_NAMESPACE }}/intelliconops-candidate-worker
+          subject-digest: ${{ steps.digests.outputs.worker }}
+          push-to-registry: true
+
+      - name: Generate SBOMs and vulnerability evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/evidence"
+          mkdir -p "$evidence_dir"
+          images=(
+            "intelliconops-candidate-app|${IMAGE_NAMESPACE}/intelliconops-candidate-app@${{ steps.digests.outputs.app }}|1"
+            "intelliconops-candidate-web|${IMAGE_NAMESPACE}/intelliconops-candidate-web@${{ steps.digests.outputs.web }}|1"
+            "intelliconops-candidate-worker|${IMAGE_NAMESPACE}/intelliconops-candidate-worker@${{ steps.digests.outputs.worker }}|1"
+            "postgres|${DATABASE_IMAGE}|0"
+            "redis|${REDIS_IMAGE}|0"
+          )
+          for entry in "${images[@]}"; do
+            IFS='|' read -r name image gate <<<"$entry"
+            docker run --rm "${SYFT_IMAGE}" "$image" -o spdx-json >"${evidence_dir}/${name}.spdx.json"
+            docker run --rm \
+              --volume "${evidence_dir}:/evidence" \
+              "${TRIVY_IMAGE}" image \
+              --format json \
+              --ignore-unfixed \
+              --output "/evidence/${name}.trivy.json" \
+              --quiet \
+              --severity HIGH,CRITICAL \
+              "$image"
+            findings="$(jq '[.Results[]?.Vulnerabilities[]?] | length' "${evidence_dir}/${name}.trivy.json")"
+            echo "${name}: ${findings} fixable HIGH/CRITICAL findings" >>"$GITHUB_STEP_SUMMARY"
+            if [[ "$gate" == 1 && "$findings" != 0 ]]; then
+              echo "${name} has ${findings} release-blocking findings." >&2
+              exit 1
+            fi
+          done
+
+      - name: Package release bundle
+        shell: bash
+        run: |
+          python3 scripts/package_release.py \
+            --version "${{ steps.metadata.outputs.version }}" \
+            --source-commit "$GITHUB_SHA" \
+            --app-image "${IMAGE_NAMESPACE}/intelliconops-candidate-app@${{ steps.digests.outputs.app }}" \
+            --web-image "${IMAGE_NAMESPACE}/intelliconops-candidate-web@${{ steps.digests.outputs.web }}" \
+            --worker-image "${IMAGE_NAMESPACE}/intelliconops-candidate-worker@${{ steps.digests.outputs.worker }}" \
+            --database-image "$DATABASE_IMAGE" \
+            --redis-image "$REDIS_IMAGE"
+
+      - name: Add release evidence
+        shell: bash
+        run: |
+          mkdir -p dist/evidence
+          cp "$RUNNER_TEMP"/evidence/* dist/evidence/
+
+      - name: Attest release artifacts
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.sha256
+            dist/evidence/*.spdx.json
+            dist/evidence/*.trivy.json
+
+      - name: Create GitHub prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" \
+            --title "IntelliconOps $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag \
+            "${prerelease[@]}" \
+            dist/*.tar.gz \
+            dist/*.sha256 \
+            dist/evidence/*

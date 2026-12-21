@@ -257,7 +257,16 @@ def main() -> int:
                 "database": args.database_image,
                 "redis": args.redis_image,
             },
-            "sbom": "Generate and attach exact image SBOMs during release staging.",
+            "sbom": {
+                "format": "SPDX 2.3 JSON",
+                "release_assets": [
+                    "intelliconops-candidate-app.spdx.json",
+                    "intelliconops-candidate-web.spdx.json",
+                    "intelliconops-candidate-worker.spdx.json",
+                    "postgres.spdx.json",
+                    "redis.spdx.json",
+                ],
+            },
         }
         (bundle / "release-manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -266,6 +275,11 @@ def main() -> int:
         write_checksums(bundle)
         make_archive(bundle, archive_path, top_level)
 
+    archive_checksum = f"{sha256(archive_path)}  {archive_path.name}\n"
+    (archive_path.parent / f"{archive_path.name}.sha256").write_text(
+        archive_checksum,
+        encoding="utf-8",
+    )
     print(archive_path)
     print(f"sha256={sha256(archive_path)}")
     return 0
