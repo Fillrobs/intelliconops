@@ -4,7 +4,7 @@ pydantic-settings==2.10.1
 azure-identity==1.23.1
 azure-mgmt-compute==36.0.0
 azure-mgmt-network==29.0.0
-azure-mgmt-resource==24.0.0
+azure-mgmt-resource==26.0.0
 azure-mgmt-authorization==4.0.0
 ansible-core==2.18.20
 PyYAML==6.0.2
