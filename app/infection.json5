@@ -1,0 +1,18 @@
+{
+    "$schema": "vendor/infection/infection/schema.json",
+    "source": {
+        "directories": ["app"]
+    },
+    "timeout": 30,
+    "logs": {
+        "text": "build/infection/infection.log",
+        "summary": "build/infection/summary.log",
+        "json": "build/infection/infection.json",
+        "html": "build/infection/infection.html"
+    },
+    "minMsi": 20,
+    "minCoveredMsi": 35,
+    "phpUnit": {
+        "customPath": "vendor/bin/phpunit"
+    }
+}

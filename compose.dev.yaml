@@ -1,0 +1,210 @@
+name: intelliconops-dev
+
+x-app-environment: &app-environment
+  APP_NAME: IntelliconOps
+  APP_ENV: local
+  APP_DEBUG: "true"
+  APP_URL: https://app.intelliconops.test
+  APP_TIMEZONE: Europe/London
+  DB_CONNECTION: pgsql
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_DATABASE: intelliconops
+  DB_USERNAME: intelliconops
+  DB_PASSWORD: ${DB_PASSWORD:-intelliconops_local_only}
+  REDIS_HOST: redis
+  QUEUE_CONNECTION: redis
+  REDIS_QUEUE_RETRY_AFTER: ${REDIS_QUEUE_RETRY_AFTER:-1200}
+  CACHE_STORE: redis
+  SESSION_DRIVER: database
+  INTELLICONOPS_WORKER_URL: http://python-worker:8000
+  INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:-local-worker-token-change-me}
+  BACKUP_DISK: backups
+  BACKUP_DRIVER: local
+  BACKUP_RETENTION_DAYS: 7
+  AZURE_ADMIN_USERNAME: ${AZURE_ADMIN_USERNAME:-intelliconops}
+  # OIDC_ENABLED: "false"
+  # OIDC_CLIENT_ID: ""
+  # OIDC_CLIENT_SECRET: ""
+  # OIDC_BASE_URL: ""
+  # OIDC_BUTTON_LABEL: "Sign in with SSO"
+  # OIDC_GROUP_MAP: '{"platform-admins":"administrator","vm-owners":"vm_owner"}'
+
+services:
+  app:
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    build:
+      context: .
+      dockerfile: deploy/docker/php/Dockerfile
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    environment: *app-environment
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./app:/var/www/html
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "new PDO(sprintf('pgsql:host=%s;port=%s;dbname=%s',getenv('DB_HOST'),getenv('DB_PORT'),getenv('DB_DATABASE')),getenv('DB_USERNAME'),getenv('DB_PASSWORD'));echo 'OK';"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  nginx:
+    build:
+      context: .
+      dockerfile: deploy/docker/nginx/Dockerfile.dev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${APP_PORT:-8101}:8080"
+    volumes:
+      - ./app:/var/www/html:ro
+      - ./deploy/docker/nginx/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      app:
+        condition: service_healthy
+
+  queue:
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    build:
+      context: .
+      dockerfile: deploy/docker/php/Dockerfile
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    command: php artisan queue:work --queue=default --tries=1 --timeout=3600
+    environment: *app-environment
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./app:/var/www/html
+    depends_on:
+      app:
+        condition: service_healthy
+      python-worker:
+        condition: service_healthy
+
+  scheduler:
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    build:
+      context: .
+      dockerfile: deploy/docker/php/Dockerfile
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    command: php artisan schedule:work
+    environment: *app-environment
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./app:/var/www/html
+    depends_on:
+      app:
+        condition: service_healthy
+
+  python-worker:
+    build:
+      context: .
+      dockerfile: deploy/docker/python/Dockerfile
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:-local-worker-token-change-me}
+      AZURE_ADMIN_USERNAME: ${AZURE_ADMIN_USERNAME:-intelliconops}
+      AZURE_ADMIN_SSH_PUBLIC_KEY: ${AZURE_ADMIN_SSH_PUBLIC_KEY:-}
+      ANSIBLE_REMOTE_USER: ${ANSIBLE_REMOTE_USER:-intelliconops}
+      ANSIBLE_PRIVATE_KEY_FILE: /workspace/ssh/automation_ed25519
+      AWS_WORKLOAD_SSH_PRIVATE_KEY_FILE: /workspace/aws/intelliconops-key.pem
+      ANSIBLE_CONFIG: /workspace/ansible/ansible.cfg
+      AUTOMATION_ALLOW_PRIVATE_TARGETS: ${AUTOMATION_ALLOW_PRIVATE_TARGETS:-false}
+      AWS_CONFIG_FILE: /workspace/aws-cli/config
+      AWS_SHARED_CREDENTIALS_FILE: /workspace/aws-cli/credentials
+      AWS_PAGER: ""
+      AWS_ROLES_ANYWHERE_CERTIFICATE: /workspace/aws/intelliconops-aws-identity/worker.pem
+      AWS_ROLES_ANYWHERE_PRIVATE_KEY: /workspace/aws/intelliconops-aws-identity/worker.key
+      INTELLICONOPS_IAC_ROOT: /var/lib/intelliconops/iac
+      INTELLICONOPS_IAC_MODULE_ROOT: /workspace/iac/modules
+      INTELLICONOPS_IAC_ARTIFACT_KEY: ${INTELLICONOPS_IAC_ARTIFACT_KEY:-local-artifact-key-change-me}
+      TF_PLUGIN_CACHE_DIR: /var/cache/intelliconops/tofu/plugins
+    volumes:
+      - ./automation/ansible:/workspace/ansible:ro
+      - automation_ssh:/workspace/ssh
+      - ${AWS_CONFIG_DIR:-./.local/aws-cli}:/workspace/aws-cli:ro
+      - ${AWS_IDENTITY_DIR:-./.local/aws}:/workspace/aws:ro
+      - wg_config:/etc/wireguard
+      - iac_state:/var/lib/intelliconops/iac
+      - tofu_plugin_cache:/var/cache/intelliconops/tofu/plugins
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; data=json.load(urllib.request.urlopen('http://localhost:8000/health')); assert data['status']=='ok' and data['opentofu']['available']"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: intelliconops
+      POSTGRES_USER: intelliconops
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-intelliconops_local_only}
+    ports:
+      - "${DB_PORT_FORWARD:-5434}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U intelliconops -d intelliconops"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:8-alpine
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  postgres_data:
+    name: ${POSTGRES_VOLUME_NAME:-intelliconops-dev_postgres_data}
+  redis_data:
+  automation_ssh:
+  wg_config:
+  iac_state:
+  tofu_plugin_cache:

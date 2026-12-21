@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://intelliconops.com/schema/intelliconops-promotion-v1.schema.json",
+  "title": "IntelliconOps Blueprint Promotion Artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "version",
+    "source",
+    "compatibility",
+    "exported_at",
+    "exporter",
+    "summary",
+    "items",
+    "payload_checksum"
+  ],
+  "properties": {
+    "format": { "const": "intelliconops-promotion" },
+    "version": { "const": 1 },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environment", "url", "release_sha"],
+      "properties": {
+        "environment": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "release_sha": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["feature", "destination_release_sha", "ontology_version"],
+      "properties": {
+        "feature": { "const": "blueprint-promotion-v1" },
+        "destination_release_sha": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "ontology_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "exported_at": { "type": "string", "format": "date-time" },
+    "exporter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identity"],
+      "properties": {
+        "identity": { "type": "string", "minLength": 1, "maxLength": 160 }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["types", "blueprints", "versions", "providers"],
+      "properties": {
+        "types": { "const": ["blueprints"] },
+        "blueprints": { "type": "integer", "minimum": 1 },
+        "versions": { "type": "integer", "minimum": 1 },
+        "providers": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/blueprintItem" }
+    },
+    "payload_checksum": { "$ref": "#/$defs/sha256" },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "key_fingerprint", "value"],
+      "properties": {
+        "algorithm": { "const": "Ed25519" },
+        "key_fingerprint": { "$ref": "#/$defs/sha256" },
+        "value": { "type": "string", "minLength": 80, "maxLength": 100 }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "emptyObjectCompatible": {
+      "oneOf": [
+        { "type": "object" },
+        { "type": "array", "maxItems": 0 }
+      ]
+    },
+    "blueprintItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "natural_key", "checksum", "record"],
+      "properties": {
+        "kind": { "const": "blueprint" },
+        "natural_key": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
+        "checksum": { "$ref": "#/$defs/sha256" },
+        "record": { "$ref": "#/$defs/blueprintRecord" }
+      }
+    },
+    "blueprintRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "provider", "current_version", "status", "sort_order", "versions"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
+        "provider": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "current_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "status": { "const": "published" },
+        "sort_order": { "type": "integer", "minimum": 0 },
+        "versions": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/blueprintVersion" }
+        }
+      }
+    },
+    "blueprintVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "status", "source", "change_log", "published_at", "checksum"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "status": { "const": "published" },
+        "source": { "$ref": "#/$defs/blueprintSource" },
+        "change_log": { "type": ["string", "null"], "maxLength": 10000 },
+        "published_at": { "type": "string", "format": "date-time" },
+        "checksum": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "blueprintSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apiVersion", "kind", "metadata", "spec"],
+      "properties": {
+        "apiVersion": { "const": "intelliconops.io/v1" },
+        "kind": { "const": "Blueprint" },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "label", "category", "description", "icon", "version"],
+          "properties": {
+            "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,63}$" },
+            "label": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "description": { "type": ["string", "null"], "maxLength": 2000 },
+            "icon": { "type": ["string", "null"], "maxLength": 50 },
+            "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+          }
+        },
+        "spec": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "provider",
+            "requires_approval",
+            "schema",
+            "output_schema",
+            "defaults",
+            "ui_hints",
+            "day2_actions",
+            "workflow_definition",
+            "maintenance_actions"
+          ],
+          "properties": {
+            "provider": { "type": "string", "minLength": 1, "maxLength": 32 },
+            "requires_approval": { "type": "boolean" },
+            "schema": { "type": "object" },
+            "output_schema": { "type": "object" },
+            "defaults": { "$ref": "#/$defs/emptyObjectCompatible" },
+            "ui_hints": { "$ref": "#/$defs/emptyObjectCompatible" },
+            "day2_actions": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "enum": ["start", "stop", "restart", "delete", "sync", "console"] }
+            },
+            "workflow_definition": { "type": ["object", "null"] },
+            "maintenance_actions": { "type": "array" }
+          }
+        }
+      }
+    }
+  }
+}

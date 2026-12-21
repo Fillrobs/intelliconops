@@ -1,0 +1,5 @@
+azure-identity>=1.25,<2
+azure-mgmt-authorization>=4,<5
+azure-mgmt-compute>=37,<38
+azure-mgmt-network>=30,<31
+azure-mgmt-resource>=24,<25

@@ -1,0 +1,130 @@
+# Project Structure Manifest
+# Generated: 2026-08-04
+# Purpose: Define the critical Laravel paths checked by `php artisan sync:verify`.
+
+project:
+  name: intelliconops
+  repo: git@github.com:Fillrobs/intelliconops.git
+  docker_compose: ../compose.dev.yaml
+  app_root: app/
+
+# Directories that must exist with these exact files
+directories:
+  app/Console/Commands:
+    - BlueprintLifecycle.php
+    - CheckLeases.php
+    - DatabaseBackup.php
+    - DetectDrift.php
+    - DetectOrphans.php
+    - DiscoverAzureResources.php
+    - Doctor.php
+    - EvaluateSchedules.php
+    - ExpirePermissionElevations.php
+    - ExportDefinitions.php
+    - ImportCosts.php
+    - ImportDefinitions.php
+    - ValidateConfig.php
+
+  app/Enums:
+    - ConnectivityMode.php
+    - GroupRole.php
+    - JobStatus.php
+    - UserRole.php
+
+  app/Http/Controllers:
+    - ApiTokenController.php
+    - AuthController.php
+    - AutomationKnowledgeController.php
+    - BlueprintController.php
+    - BlueprintMaintenanceController.php
+    - BlueprintStudioController.php
+    - BuildPreflightController.php
+    - CloudAccountController.php
+    - Controller.php
+    - CostDashboardController.php
+    - DashboardController.php
+    - DiscoveryController.php
+    - HealthController.php
+    - NotificationController.php
+    - OidcController.php
+    - OrphanController.php
+    - PasswordResetController.php
+    - PermissionAuditController.php
+    - PermissionElevationController.php
+    - ProvisioningJobController.php
+    - RbacGroupController.php
+    - RoleController.php
+    - SubnetController.php
+    - UserController.php
+    - VirtualMachineController.php
+    - VmActionController.php
+    - VmConsoleController.php
+    - VmGroupController.php
+    - VmSizeController.php
+    - WebhookController.php
+    - WorkflowSecretController.php
+
+  app/Models:
+    - Blueprint.php
+    - BlueprintValidationRun.php
+    - BlueprintVersion.php
+    - CloudAccount.php
+    - ProvisioningJob.php
+    - VirtualMachine.php
+    - VmGroup.php
+    # ... (others exist, this is the critical subset)
+
+  app/Services:
+    - AutomationKnowledgeRetriever.php
+    - AzureRemoteConsole.php
+    - BackupService.php
+    - BlueprintDefinitionValidator.php
+    - BlueprintDraftAssistant.php
+    - BlueprintMaintenanceService.php
+    - BlueprintSourceRedactor.php
+    - BlueprintSourceService.php
+    - BlueprintStudioValidationService.php
+    - BlueprintWorkflowValidator.php
+    - BuildPreflight.php
+    - CloudWorker.php
+    - ConfigValidationService.php
+    - ConnectivityProvisioner.php
+    - CostEstimateService.php
+    - CostExportService.php
+    - DriftService.php
+    - HealthService.php
+    - IdempotencyService.php
+    - NotificationService.php
+    - OrphanService.php
+    - VmSizeCatalog.php
+    - WebhookService.php
+    - WorkflowDraftAssistant.php
+    - WorkflowSecretResolver.php
+    - WorkflowTemplateResolver.php
+
+# Python worker — critical endpoints that must exist
+worker_endpoints:
+  - GET  /health
+  - POST /v1/capabilities/preflight
+  - POST /v1/capabilities/discover
+  - POST /v1/capabilities/vm-sizes
+  - POST /v1/capabilities/subnets
+  - POST /v1/capabilities/detect-drift
+  - POST /v1/capabilities/detect-orphans
+  - POST /v1/capabilities/cleanup-orphan
+  - POST /v1/capabilities/estimate-price
+  - POST /v1/capabilities/cost-export
+  - POST /v1/vms/run-command
+  - POST /v1/jobs/execute
+  - POST /v1/automation/jobs/{id}/cancel
+  - POST /v1/automation/validate
+  - POST /v1/automation/execute
+  - GET  /v1/automation/ssh-key
+  - POST /v1/automation/ssh-key
+  - POST /v1/cli/execute
+
+# Docker volumes — NEVER delete these
+protected_volumes:
+  - intelliconops-dev_postgres_data
+  - intelliconops-dev_redis_data
+  - intelliconops-dev_automation_ssh

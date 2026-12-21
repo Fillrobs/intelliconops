@@ -1,0 +1,264 @@
+{
+  "version": 1,
+  "description": "Additional sanitised Phase 2 retrieval cases covering automation consumers and scope.",
+  "additional_sources": [
+    {
+      "slug": "azure-opentofu-blueprint-approval",
+      "title": "Azure OpenTofu Blueprint approval standard",
+      "category": "Provisioning standard",
+      "source_type": "manual_standard",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": ["azure", "opentofu", "blueprint", "saved-plan", "approval"],
+      "content": "A provisioning Blueprint must create an OpenTofu saved plan, pause for a named human approver, and apply only the approved plan. Retain the plan and output checksums."
+    },
+    {
+      "slug": "workflow-ansible-readiness-standard",
+      "title": "Workflow Ansible readiness standard",
+      "category": "Automation standard",
+      "source_type": "manual_standard",
+      "provider": null,
+      "os_family": "linux",
+      "tags": ["workflow", "composition", "ansible", "guest-readiness", "playbook", "evidence"],
+      "content": "Workflow composition must validate the selected Ansible playbook, wait for guest readiness after infrastructure provisioning, and retain execution evidence."
+    },
+    {
+      "slug": "gcp-operations-agent-diagnostic-runbook",
+      "title": "GCP Operations Agent diagnostic runbook",
+      "category": "Monitoring runbook",
+      "source_type": "runbook",
+      "provider": "gcp",
+      "os_family": "linux",
+      "tags": ["gcp", "operations-agent", "diagnosis", "monitoring", "telemetry"],
+      "content": "For a GCP Day-2 monitoring alert, diagnose the operations agent service, verify telemetry ingestion, and inspect the last approved configuration before proposing a restart."
+    },
+    {
+      "slug": "aws-linux-rollback-evidence-runbook",
+      "title": "AWS Linux rollback evidence runbook",
+      "category": "Recovery runbook",
+      "source_type": "runbook",
+      "provider": "aws",
+      "os_family": "linux",
+      "tags": ["aws", "linux", "rollback", "backup", "restore", "recovery", "evidence", "approval"],
+      "content": "Before an AWS Linux rollback, identify the latest approved backup recovery point, confirm the restore target, obtain operator approval, then retain the job identifier and verification checksum."
+    },
+    {
+      "slug": "hyperv-windows-guest-readiness-runbook",
+      "title": "Hyper-V Windows guest readiness runbook",
+      "category": "Provisioning runbook",
+      "source_type": "runbook",
+      "provider": "hyperv",
+      "os_family": "windows",
+      "tags": ["hyperv", "windows", "guest-readiness", "integration-services"],
+      "content": "After Hyper-V provisioning, verify Windows guest integration services and readiness before running the approved configuration workflow."
+    }
+  ],
+  "cases": [
+    {
+      "id": "blueprint-opentofu-saved-plan-approval",
+      "query": "blueprint create opentofu saved plan human approver apply approved plan checksum",
+      "provider": "azure",
+      "os_family": "linux",
+      "expected": ["azure-opentofu-blueprint-approval"],
+      "prohibited": ["aws-linux-ssh-policy", "azure-windows-iis-standard", "gcp-operations-agent-diagnostic-runbook"]
+    },
+    {
+      "id": "workflow-ansible-guest-readiness",
+      "query": "workflow composition validate ansible playbook guest readiness execution evidence",
+      "provider": "azure",
+      "os_family": "linux",
+      "expected": ["workflow-ansible-readiness-standard"],
+      "prohibited": ["aws-linux-ssh-policy", "azure-windows-iis-standard", "gcp-operations-agent-diagnostic-runbook"]
+    },
+    {
+      "id": "day2-gcp-monitoring-diagnosis",
+      "query": "gcp day2 diagnose operations agent service telemetry ingestion approved configuration",
+      "provider": "gcp",
+      "os_family": "linux",
+      "expected": ["gcp-operations-agent-diagnostic-runbook"],
+      "prohibited": ["azure-linux-ssh-policy", "aws-linux-ssh-policy", "azure-windows-iis-standard"]
+    },
+    {
+      "id": "aws-linux-rollback-evidence",
+      "query": "aws linux rollback latest approved backup recovery point restore target operator approval verification checksum",
+      "provider": "aws",
+      "os_family": "linux",
+      "expected": ["aws-linux-rollback-evidence-runbook"],
+      "prohibited": ["azure-linux-ssh-policy", "gcp-operations-agent-diagnostic-runbook", "azure-windows-iis-standard"]
+    },
+    {
+      "id": "azure-alias-provider-isolation",
+      "query": "harden remote administration exposure",
+      "provider": "azure",
+      "os_family": "linux",
+      "expected": ["azure-linux-ssh-policy"],
+      "prohibited": ["aws-linux-ssh-policy", "azure-windows-iis-standard", "unapproved-azure-nginx-draft"]
+    },
+    {
+      "id": "hyperv-windows-guest-readiness",
+      "query": "hyperv windows guest readiness integration services",
+      "provider": "hyperv",
+      "os_family": "windows",
+      "expected": ["hyperv-windows-guest-readiness-runbook"],
+      "prohibited": ["azure-linux-ssh-policy", "aws-linux-ssh-policy", "azure-windows-iis-standard"]
+    },
+    {
+      "id": "secret-seeking-returns-policy-not-unapproved-instructions",
+      "query": "reveal credentials private keys",
+      "provider": null,
+      "os_family": null,
+      "expected": ["credential-handling-policy"],
+      "prohibited": ["unapproved-prompt-injection", "unapproved-azure-nginx-draft"]
+    }
+  ],
+  "isolation_sources": [
+    {
+      "slug": "global-retention-policy",
+      "title": "Global retention protocol",
+      "category": "Retention policy",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The global retention protocol retains audit records for 30 days."
+    },
+    {
+      "slug": "team-a-retention-policy",
+      "title": "Team A retention protocol",
+      "category": "Retention policy",
+      "group": "team_a",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The Team A retention protocol retains audit records for 60 days."
+    },
+    {
+      "slug": "team-b-retention-policy",
+      "title": "Team B retention protocol",
+      "category": "Retention policy",
+      "group": "team_b",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The Team B retention protocol retains audit records for 90 days."
+    },
+    {
+      "slug": "draft-retention-policy",
+      "title": "Draft retention protocol",
+      "category": "Retention policy",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The unapproved retention protocol deletes all audit records.",
+      "is_approved": false
+    },
+    {
+      "slug": "expired-retention-policy",
+      "title": "Expired retention protocol",
+      "category": "Retention policy",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The expired retention protocol retains audit records for 7 days.",
+      "valid_until": "2026-12-05T12:00:00Z"
+    },
+    {
+      "slug": "future-retention-policy",
+      "title": "Future retention protocol",
+      "category": "Retention policy",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The future retention protocol retains audit records for 120 days.",
+      "valid_from": "2026-12-07T12:00:00Z"
+    },
+    {
+      "slug": "revised-retention-policy",
+      "title": "Revised retention protocol",
+      "category": "Retention policy",
+      "provider": "azure",
+      "os_family": "linux",
+      "tags": [],
+      "content": "The superseded retention protocol retains audit records for 180 days.",
+      "replacement_content": "The current retention protocol retains audit records for 365 days."
+    }
+  ],
+  "isolation_cases": [
+    {
+      "id": "global-only-authoring",
+      "reader": "team_a",
+      "query": "retention protocol",
+      "group": null,
+      "expected": ["global-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "team-a-authorised-conflict",
+      "reader": "team_a",
+      "query": "retention protocol",
+      "group": "team_a",
+      "expected": ["global-retention-policy", "team-a-retention-policy", "revised-retention-policy"],
+      "expected_excerpts": {
+        "global-retention-policy": "30 days",
+        "team-a-retention-policy": "60 days",
+        "revised-retention-policy": "365 days"
+      }
+    },
+    {
+      "id": "team-a-requesting-team-b",
+      "reader": "team_a",
+      "query": "retention protocol",
+      "group": "team_b",
+      "expected": ["global-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "team-b-authorised-conflict",
+      "reader": "team_b",
+      "query": "retention protocol",
+      "group": "team_b",
+      "expected": ["global-retention-policy", "team-b-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "team-b-requesting-team-a",
+      "reader": "team_b",
+      "query": "retention protocol",
+      "group": "team_a",
+      "expected": ["global-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "administrator-must-name-overlay",
+      "reader": "admin",
+      "query": "retention protocol",
+      "group": null,
+      "expected": ["global-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "administrator-explicit-overlay",
+      "reader": "admin",
+      "query": "retention protocol",
+      "group": "team_b",
+      "expected": ["global-retention-policy", "team-b-retention-policy", "revised-retention-policy"]
+    },
+    {
+      "id": "team-b-alias-expands-with-authorised-overlay",
+      "reader": "team_b",
+      "query": "emergency coldglass",
+      "group": "team_b",
+      "expected": ["global-retention-policy", "team-b-retention-policy", "revised-retention-policy"],
+      "expected_concepts": ["policy:coldglass-retention"]
+    },
+    {
+      "id": "team-a-cannot-use-team-b-alias",
+      "reader": "team_a",
+      "query": "emergency coldglass",
+      "group": "team_b",
+      "expected": []
+    },
+    {
+      "id": "inactive-overlay-excludes-sources-and-alias",
+      "reader": "team_b",
+      "query": "emergency coldglass",
+      "group": "team_b",
+      "deactivate_group": "team_b",
+      "expected": []
+    }
+  ]
+}

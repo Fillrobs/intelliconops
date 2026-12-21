@@ -1,0 +1,31 @@
+---
+- name: Apply intelliconops baseline
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Wait for cloud-init
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Install baseline packages
+      ansible.builtin.package:
+        name:
+          - curl
+          - jq
+          - unattended-upgrades
+        state: present
+
+    - name: Enable automatic security updates
+      ansible.builtin.service:
+        name: unattended-upgrades
+        enabled: true
+        state: started
+
+    - name: Record intelliconops management marker
+      ansible.builtin.copy:
+        dest: /etc/intelliconops-managed
+        content: "Managed by intelliconops\n"
+        owner: root
+        group: root
+        mode: "0644"

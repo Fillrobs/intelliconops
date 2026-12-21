@@ -1,0 +1,558 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "IntelliconOps API",
+    "description": "REST API for the IntelliconOps Cloud Management Platform. Authenticate with a scoped Bearer token created at `/api-tokens`.",
+    "version": "1.0.0",
+    "contact": { "name": "IntelliconOps" }
+  },
+  "servers": [
+    { "url": "https://intelliconops.test/api", "description": "Development" }
+  ],
+  "security": [
+    { "bearerAuth": [] }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "API token from the /api-tokens page. Scoped to the permissions granted at creation time."
+      }
+    },
+    "schemas": {
+      "VirtualMachine": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "provider": { "type": "string", "enum": ["azure", "mock"] },
+          "status": { "type": "string" },
+          "region": { "type": "string" },
+          "size": { "type": "string" },
+          "image": { "type": "string" },
+          "os_disk_gb": { "type": "integer" },
+          "private_ip": { "type": "string", "nullable": true },
+          "public_ip": { "type": "string", "nullable": true },
+          "monthly_cost_estimate": { "type": "number", "nullable": true },
+          "drift_status": { "type": "string", "nullable": true },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "ProvisioningJob": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "action": { "type": "string" },
+          "status": { "type": "string", "enum": ["pending_approval","queued","running","succeeded","failed","rejected"] },
+          "error": { "type": "string", "nullable": true },
+          "started_at": { "type": "string", "format": "date-time", "nullable": true },
+          "finished_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "VmGroup": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "slug": { "type": "string" },
+          "region": { "type": "string" },
+          "cloud_account_id": { "type": "integer" }
+        }
+      },
+      "Blueprint": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "label": { "type": "string" },
+          "version": { "type": "string" },
+          "status": { "type": "string" },
+          "provider": { "type": "string" }
+        }
+      },
+      "CostSummary": {
+        "type": "object",
+        "properties": {
+          "service_name": { "type": "string" },
+          "total_cost": { "type": "number" }
+        }
+      },
+      "VmSizeOption": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "family": { "type": "string", "nullable": true },
+          "vcpus": { "type": "number", "nullable": true },
+          "memory_gb": { "type": "number", "nullable": true },
+          "zones": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "SubnetOption": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "vnet_name": { "type": "string" }
+        }
+      },
+      "HealthStatus": {
+        "type": "object",
+        "properties": {
+          "app": { "type": "string" },
+          "database": { "type": "string" },
+          "redis": { "type": "string" },
+          "queue_size": { "type": "integer" }
+        }
+      },
+      "IacDeployment": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "cloud_account_id": { "type": "integer" },
+          "blueprint_id": { "type": "integer", "nullable": true },
+          "name": { "type": "string" },
+          "description": { "type": "string", "nullable": true },
+          "execution_engine": { "type": "string", "enum": ["opentofu"] },
+          "cloud_provider": { "type": "string", "enum": ["azure", "aws", "gcp", "mock"] },
+          "module_key": { "type": "string", "enum": ["core/validation", "core/test-resource", "aws/linux_vm", "azure/linux_vm", "gcp/linux_vm"] },
+          "module_version": { "type": "string", "enum": ["1.0.0"] },
+          "status": { "type": "string", "enum": ["draft", "ready", "awaiting_approval", "applying", "active", "failed"] },
+          "configuration_hash": { "type": "string", "minLength": 64, "maxLength": 64 },
+          "last_successful_run_id": { "type": "string", "format": "uuid", "nullable": true }
+        }
+      },
+      "IacRun": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "iac_deployment_id": { "type": "string", "format": "uuid" },
+          "source_plan_run_id": { "type": "string", "format": "uuid", "nullable": true },
+          "operation": { "type": "string", "enum": ["validate", "plan", "apply"] },
+          "status": { "type": "string", "enum": ["queued", "running", "succeeded", "failed"] },
+          "approval_status": { "type": "string", "enum": ["awaiting_approval", "approved", "rejected", "superseded"], "nullable": true },
+          "approved_by": { "type": "integer", "nullable": true },
+          "approved_at": { "type": "string", "format": "date-time", "nullable": true },
+          "rejected_by": { "type": "integer", "nullable": true },
+          "rejected_at": { "type": "string", "format": "date-time", "nullable": true },
+          "exit_code": { "type": "integer", "nullable": true },
+          "opentofu_version": { "type": "string", "nullable": true },
+          "error_code": { "type": "string", "nullable": true },
+          "error_summary": { "type": "string", "nullable": true },
+          "add_count": { "type": "integer", "nullable": true },
+          "change_count": { "type": "integer", "nullable": true },
+          "replace_count": { "type": "integer", "nullable": true },
+          "destroy_count": { "type": "integer", "nullable": true },
+          "risk_level": { "type": "string", "enum": ["low", "medium", "high", "critical"], "nullable": true },
+          "plan_hash": { "type": "string", "minLength": 64, "maxLength": 64, "nullable": true },
+          "plan_expires_at": { "type": "string", "format": "date-time", "nullable": true },
+          "started_at": { "type": "string", "format": "date-time", "nullable": true },
+          "finished_at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string" }
+        }
+      },
+      "PaginatedVirtualMachines": {
+        "type": "object",
+        "properties": {
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/VirtualMachine" } },
+          "current_page": { "type": "integer" },
+          "last_page": { "type": "integer" },
+          "per_page": { "type": "integer" },
+          "total": { "type": "integer" }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/virtual-machines": {
+      "get": {
+        "summary": "List virtual machines",
+        "operationId": "listVirtualMachines",
+        "tags": ["Virtual Machines"],
+        "responses": {
+          "200": {
+            "description": "Paginated list of VMs visible to the token's user",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PaginatedVirtualMachines" } } }
+          }
+        }
+      }
+    },
+    "/virtual-machines/{id}": {
+      "get": {
+        "summary": "Get virtual machine detail",
+        "operationId": "getVirtualMachine",
+        "tags": ["Virtual Machines"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "VM detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VirtualMachine" } } } },
+          "404": { "description": "Not found", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } }
+        }
+      }
+    },
+    "/virtual-machines/{id}/actions": {
+      "post": {
+        "summary": "Execute a day-2 action (start, stop, restart, delete)",
+        "operationId": "vmAction",
+        "tags": ["Virtual Machines"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                  "action": { "type": "string", "enum": ["start","stop","restart","delete","sync"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "302": { "description": "Job created; redirects to job detail" },
+          "403": { "description": "Insufficient permissions" }
+        }
+      }
+    },
+    "/virtual-machines/{id}/detect-drift": {
+      "post": {
+        "summary": "Trigger drift detection for a VM",
+        "operationId": "detectDrift",
+        "tags": ["Virtual Machines"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "302": { "description": "Drift detection queued" }
+        }
+      }
+    },
+    "/jobs": {
+      "get": {
+        "summary": "List provisioning jobs",
+        "operationId": "listJobs",
+        "tags": ["Jobs"],
+        "responses": {
+          "200": { "description": "Paginated job list" }
+        }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "summary": "Get job detail",
+        "operationId": "getJob",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "Job detail", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProvisioningJob" } } } }
+        }
+      }
+    },
+    "/groups": {
+      "get": {
+        "summary": "List VM groups",
+        "operationId": "listGroups",
+        "tags": ["Groups"],
+        "responses": {
+          "200": { "description": "Group list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/VmGroup" } } } } }
+        }
+      }
+    },
+    "/groups/{id}": {
+      "get": {
+        "summary": "Get group detail",
+        "operationId": "getGroup",
+        "tags": ["Groups"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "Group detail" }
+        }
+      }
+    },
+    "/groups/{id}/vm-sizes": {
+      "get": {
+        "summary": "List available VM sizes for a group's region",
+        "operationId": "listVmSizes",
+        "tags": ["Groups"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "Available sizes", "content": { "application/json": { "schema": { "type": "object", "properties": { "sizes": { "type": "array", "items": { "$ref": "#/components/schemas/VmSizeOption" } } } } } } }
+        }
+      }
+    },
+    "/groups/{id}/subnets": {
+      "get": {
+        "summary": "List subnets for a group's cloud account",
+        "operationId": "listSubnets",
+        "tags": ["Groups"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "Subnet list", "content": { "application/json": { "schema": { "type": "object", "properties": { "subnets": { "type": "array", "items": { "$ref": "#/components/schemas/SubnetOption" } } } } } } }
+        }
+      }
+    },
+    "/blueprints": {
+      "get": {
+        "summary": "List blueprints",
+        "operationId": "listBlueprints",
+        "tags": ["Blueprints"],
+        "responses": {
+          "200": { "description": "Blueprint list", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Blueprint" } } } } }
+        }
+      }
+    },
+    "/blueprints/{id}": {
+      "get": {
+        "summary": "Get blueprint detail including JSON Schema",
+        "operationId": "getBlueprint",
+        "tags": ["Blueprints"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
+        ],
+        "responses": {
+          "200": { "description": "Blueprint detail" }
+        }
+      }
+    },
+    "/discovery": {
+      "get": {
+        "summary": "Get discovery status and last results",
+        "operationId": "getDiscovery",
+        "tags": ["Discovery"],
+        "responses": {
+          "200": { "description": "Discovery status" }
+        }
+      }
+    },
+    "/orphans": {
+      "get": {
+        "summary": "List detected orphaned resources",
+        "operationId": "listOrphans",
+        "tags": ["Orphans"],
+        "responses": {
+          "200": { "description": "Orphaned resource list" }
+        }
+      }
+    },
+    "/costs": {
+      "get": {
+        "summary": "Get cost summary",
+        "operationId": "getCosts",
+        "tags": ["Costs"],
+        "parameters": [
+          { "name": "account", "in": "query", "schema": { "type": "integer" }, "description": "Cloud account ID" },
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "to", "in": "query", "schema": { "type": "string", "format": "date" } }
+        ],
+        "responses": {
+          "200": { "description": "Cost breakdown", "content": { "application/json": { "schema": { "type": "object", "properties": { "byService": { "type": "array", "items": { "$ref": "#/components/schemas/CostSummary" } }, "totalCost": { "type": "number" } } } } } }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Platform health status",
+        "operationId": "getHealth",
+        "tags": ["Health"],
+        "responses": {
+          "200": { "description": "Health status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthStatus" } } } }
+        }
+      }
+    },
+    "/iac/deployments": {
+      "post": {
+        "summary": "Create a controlled OpenTofu deployment",
+        "operationId": "createIacDeployment",
+        "tags": ["OpenTofu"],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": {
+            "type": "object",
+            "required": ["cloud_account_id", "name", "module_key", "module_version"],
+            "properties": {
+              "cloud_account_id": { "type": "integer" },
+              "blueprint_id": { "type": "integer", "nullable": true },
+              "name": { "type": "string", "minLength": 3, "maxLength": 128 },
+              "description": { "type": "string", "maxLength": 2000 },
+              "module_key": { "type": "string", "enum": ["core/validation", "core/test-resource", "aws/linux_vm", "azure/linux_vm", "gcp/linux_vm"] },
+              "module_version": { "type": "string", "enum": ["1.0.0"] },
+              "inputs": { "type": "object", "description": "Strict module-specific inputs; arbitrary HCL and commands are rejected.", "maxProperties": 20 }
+            }
+          } } }
+        },
+        "responses": {
+          "201": { "description": "Deployment created" },
+          "403": { "description": "The user or token lacks iac.plan" },
+          "422": { "description": "Invalid deployment request" }
+        }
+      }
+    },
+    "/iac/deployments/{id}": {
+      "get": {
+        "summary": "Get an OpenTofu deployment",
+        "operationId": "getIacDeployment",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Deployment detail" },
+          "403": { "description": "The user or token lacks iac.view" },
+          "404": { "description": "Deployment not found" }
+        }
+      }
+    },
+    "/iac/deployments/{id}/runs": {
+      "get": {
+        "summary": "List an OpenTofu deployment's runs",
+        "operationId": "listIacRuns",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Paginated run history" },
+          "403": { "description": "The user or token lacks iac.view" }
+        }
+      }
+    },
+    "/iac/deployments/{id}/validate": {
+      "post": {
+        "summary": "Validate a catalog-backed OpenTofu deployment",
+        "description": "Runs init, formatting checks, and validate. This endpoint does not accept HCL or command strings and cannot create resources.",
+        "operationId": "validateIacDeployment",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Validation succeeded" },
+          "403": { "description": "The user or token lacks iac.plan" },
+          "409": { "description": "Another infrastructure operation is already in progress for this deployment" },
+          "422": { "description": "OpenTofu rejected the configuration" },
+          "502": { "description": "Worker validation could not be completed" }
+        }
+      }
+    },
+    "/iac/deployments/{id}/plan": {
+      "post": {
+        "summary": "Generate and parse an encrypted saved OpenTofu plan",
+        "description": "Runs init, formatting, validation, plan, and JSON parsing against a controlled module. Raw plan artifacts are encrypted and never returned by the API. This endpoint cannot apply the plan.",
+        "operationId": "planIacDeployment",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Saved plan generated and sanitized summary recorded" },
+          "403": { "description": "The user or token lacks iac.plan" },
+          "409": { "description": "Another infrastructure operation is already in progress for this deployment" },
+          "422": { "description": "OpenTofu could not generate a valid plan" },
+          "502": { "description": "Worker planning could not be completed" }
+        }
+      }
+    },
+    "/iac/deployments/{id}/drift": {
+      "post": {
+        "summary": "Check an applied OpenTofu deployment for drift",
+        "description": "Refreshes live provider state, parses safe differences, and records an auditable drift run. No actionable saved plan is produced and no infrastructure changes are applied.",
+        "operationId": "detectIacDeploymentDrift",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Drift check completed and deployment classified as active or drifted" },
+          "403": { "description": "The user or token lacks iac.plan" },
+          "409": { "description": "The deployment has not been applied or another infrastructure operation is in progress" },
+          "422": { "description": "OpenTofu could not determine drift" },
+          "502": { "description": "Worker drift detection could not be completed" }
+        }
+      }
+    },
+    "/iac/deployments/{id}/destroy-plan": {
+      "post": {
+        "summary": "Generate an encrypted saved destroy plan",
+        "description": "Creates a destroy-only preview for resources owned by this OpenTofu state. Nothing is deleted. Requires both iac.destroy and iac.apply token and user permissions.",
+        "operationId": "planIacDeploymentDestroy",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Destroy plan generated and awaiting explicit approval" },
+          "403": { "description": "The user or token lacks iac.destroy or iac.apply" },
+          "409": { "description": "The deployment is not applied or another operation is active" },
+          "422": { "description": "A valid destroy-only plan could not be generated" },
+          "502": { "description": "Worker destroy planning could not be completed" }
+        }
+      }
+    },
+    "/iac/destroy-plans/{id}/approve": {
+      "post": {
+        "summary": "Approve and queue the exact saved destroy plan",
+        "description": "Requires the exact deployment name as confirmed_name, iac.destroy and iac.apply. Queues only the encrypted hash-verified destroy artifact reviewed by the operator.",
+        "operationId": "approveIacDestroyPlan",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "202": { "description": "Exact destroy plan approved and queued" },
+          "403": { "description": "The user or token lacks iac.destroy or iac.apply" },
+          "409": { "description": "Destroy plan is stale, expired, superseded, or already actioned" },
+          "422": { "description": "The typed deployment name confirmation does not match" }
+        }
+      }
+    },
+    "/iac/plans/{id}/approve": {
+      "post": {
+        "summary": "Approve and queue the exact saved OpenTofu plan for apply",
+        "description": "Revalidates ownership, expiry, configuration hash, artifact metadata, and plan freshness before queuing a locked apply job. Destructive plans also require iac.destroy.",
+        "operationId": "approveIacPlan",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "202": { "description": "Plan approved and apply run queued" },
+          "403": { "description": "The user or token lacks iac.apply or required iac.destroy permission" },
+          "409": { "description": "Plan is stale, expired, superseded, already actioned, or the deployment is locked" }
+        }
+      }
+    },
+    "/iac/plans/{id}/reject": {
+      "post": {
+        "summary": "Reject a saved OpenTofu plan",
+        "operationId": "rejectIacPlan",
+        "tags": ["OpenTofu"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": { "description": "Plan rejected without infrastructure changes" },
+          "403": { "description": "The user or token lacks iac.plan" },
+          "409": { "description": "Plan is stale, expired, superseded, or already actioned" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,68 @@
+# --- IntelliconOps Docker build ignore (release builds use repo-root context) ---
+
+# VCS
+.git
+.gitignore
+.github
+
+# Secrets & credentials — never bake into images
+.env
+*.env
+app/.env
+*.key
+*.pem
+*_ed25519
+*_rsa
+*.p12
+*.pfx
+.passwords
+passwords.txt
+
+# Cloud credential material and private operations are mounted at runtime,
+# never baked into community or release images.
+.local
+operations
+# Local Ansible checkouts can contain inventories and private keys.
+automation/ansible/repos
+**/.terraform
+**/.tofu
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.json
+*.auto.tfvars
+*.auto.tfvars.json
+crash.log
+
+# Local backups and downloaded service-account JSON
+docs/*.json
+docs/*.json:Zone.Identifier
+docs/*.sql.enc
+*:Zone.Identifier
+
+# Dependencies and caches — rebuilt inside multi-stage images
+app/vendor
+app/node_modules
+app/public/build
+app/.phpunit.cache
+app/.phpunit.result.cache
+app/bootstrap/cache/*.php
+marketing/vendor
+marketing/node_modules
+marketing
+docs
+services
+video_maker
+paper-animation
+worker/.pytest_cache
+**/__pycache__
+**/*.pyc
+venv/
+.venv/
+
+# Local runtime state and logs
+storage
+app/storage
+logs
+*.log

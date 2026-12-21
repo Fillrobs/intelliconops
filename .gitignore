@@ -1,0 +1,49 @@
+*.env
+pyapi.env
+.passwords
+passwords.txt
+*.key
+*.pem
+*_ed25519
+*_rsa
+*.p12
+*.pfx
+*.bak
+__pycache__/
+*.pyc
+*.pyo
+dist/
+venv/
+.venv/
+logs/
+artifacts/
+uploads/
+storage/
+*.sqlite
+*.db
+.env
+app/.env
+app/vendor/
+app/node_modules/
+app/storage/*.key
+/automation/ansible/repos/
+/deploy/docker/nginx/ssl/
+/.local/
+wg-setup.sh
+
+# Private builder workspace, local cloud credentials and Windows metadata.
+# Public project documentation belongs in /IntelliconOpsDOCS instead.
+/docs/
+*:Zone.Identifier
+
+# Node dependencies (any nested project, not just app/)
+node_modules/
+
+# Editor / scratch
+.vscode/
+.tmp-*.php
+
+# Generated media and experiments (kept out of version control)
+/video_maker/
+/paper-animation/
+/intelliconops-k8s-fastapi-lab/

@@ -1,0 +1,19 @@
+IntelliconOps
+Copyright 2026 IntelliconAI UK Ltd
+
+IntelliconOps was developed for IntelliconAI UK Ltd with original, commissioned
+and AI-assisted contributions created using tools including GitHub Copilot,
+OpenAI Codex and DeepSeek within Visual Studio Code.
+IntelliconAI UK Ltd asserts that it has the right to publish the original
+IntelliconOps source, documentation, configuration, synthetic evaluation data
+and project-created UI assets under the Apache License, Version 2.0.
+
+The project is licensed under the Apache License, Version 2.0. This NOTICE does
+not replace the Apache-2.0 licence in `LICENSE`.
+
+Third-party software is not licensed under the IntelliconOps copyright or
+Apache-2.0 declaration merely because it is distributed with IntelliconOps.
+It retains its own licence terms as recorded in `THIRD_PARTY_NOTICES.md` and in
+the release SBOMs. No separate paid software licence is known to be required to
+build and use the open-source project. Optional cloud, hosting and managed AI
+services can have independent account and usage charges.

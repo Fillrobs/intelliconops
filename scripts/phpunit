@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run IntelliconOps PHPUnit tests inside the Docker app container.
+#
+# Usage (from anywhere in the repo):
+#   scripts/phpunit                          # full suite
+#   scripts/phpunit --filter=MyTest          # single test
+#   scripts/phpunit tests/Feature/AutomationWorkflowRunServiceTest.php
+#
+# This wrapper is also used by the VS Code "PHPUnit Test Explorer" extension.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+exec docker compose -f compose.dev.yaml exec -T \
+  -e APP_ENV=testing \
+  -e DB_CONNECTION=sqlite \
+  -e DB_DATABASE=:memory: \
+  -e QUEUE_CONNECTION=sync \
+  -e CACHE_STORE=array \
+  -e SESSION_DRIVER=array \
+  -e MAIL_MAILER=array \
+  app php artisan test "$@"

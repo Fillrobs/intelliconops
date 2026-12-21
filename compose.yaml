@@ -1,0 +1,183 @@
+# IntelliconOps immutable release stack.
+#
+# Unlike compose.dev.yaml (development), this file:
+#   - has no source-code bind mounts;
+#   - has no secret defaults;
+#   - publishes only the web entry point, and only on loopback;
+#   - leaves migrations to CI/CD (RUN_MIGRATIONS=false).
+#
+# Deployment automation must supply all five image variables as digest-pinned
+# registry references, RELEASE_SHA and the environment file.
+
+name: ${COMPOSE_PROJECT_NAME:-intelliconops}
+
+x-app-environment: &app-environment
+  APP_NAME: IntelliconOps
+  APP_ENV: ${APP_ENV:-production}
+  APP_DEBUG: "${APP_DEBUG:-false}"
+  APP_KEY: ${APP_KEY:?APP_KEY is required}
+  APP_URL: ${APP_URL:-http://localhost}
+  APP_TIMEZONE: Europe/London
+  RELEASE_SHA: ${RELEASE_SHA:-dev}
+  DB_CONNECTION: pgsql
+  DB_HOST: db
+  DB_PORT: "5432"
+  DB_DATABASE: ${DB_DATABASE:-intelliconops}
+  DB_USERNAME: ${DB_USERNAME:-intelliconops}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+  REDIS_HOST: redis
+  QUEUE_CONNECTION: redis
+  REDIS_QUEUE_RETRY_AFTER: "1200"
+  CACHE_STORE: redis
+  SESSION_DRIVER: database
+  INTELLICONOPS_WORKER_URL: http://python-worker:8000
+  INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:?INTELLICONOPS_WORKER_TOKEN is required}
+  INTELLICONOPS_IAC_ARTIFACT_KEY: ${INTELLICONOPS_IAC_ARTIFACT_KEY:?INTELLICONOPS_IAC_ARTIFACT_KEY is required}
+  INTELLICONOPS_ADMIN_BOOTSTRAP_PASSWORD: ${INTELLICONOPS_ADMIN_BOOTSTRAP_PASSWORD:-}
+  BACKUP_DISK: backups
+  BACKUP_DRIVER: local
+  BACKUP_RETENTION_DAYS: "7"
+  RUN_MIGRATIONS: "false"
+
+services:
+  app:
+    image: ${APP_IMAGE:?APP_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment: *app-environment
+    env_file:
+      - path: ${RELEASE_ENV_FILE:-/etc/intelliconops/release.env}
+        required: false
+    volumes:
+      - app_storage:/var/www/html/storage/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "php", "-r", "new PDO(sprintf('pgsql:host=%s;port=%s;dbname=%s',getenv('DB_HOST'),getenv('DB_PORT'),getenv('DB_DATABASE')),getenv('DB_USERNAME'),getenv('DB_PASSWORD'));echo 'OK';"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  nginx:
+    image: ${WEB_IMAGE:?WEB_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8202}:8080"
+    depends_on:
+      app:
+        condition: service_healthy
+
+  queue:
+    image: ${APP_IMAGE:?APP_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: php artisan queue:work --queue=default --tries=1 --timeout=960
+    environment: *app-environment
+    env_file:
+      - path: ${RELEASE_ENV_FILE:-/etc/intelliconops/release.env}
+        required: false
+    volumes:
+      - app_storage:/var/www/html/storage/app
+    depends_on:
+      app:
+        condition: service_healthy
+      python-worker:
+        condition: service_healthy
+
+  scheduler:
+    image: ${APP_IMAGE:?APP_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: php artisan schedule:work
+    environment: *app-environment
+    env_file:
+      - path: ${RELEASE_ENV_FILE:-/etc/intelliconops/release.env}
+        required: false
+    volumes:
+      - app_storage:/var/www/html/storage/app
+    depends_on:
+      app:
+        condition: service_healthy
+
+  python-worker:
+    image: ${WORKER_IMAGE:?WORKER_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:?INTELLICONOPS_WORKER_TOKEN is required}
+      ANSIBLE_REMOTE_USER: ${ANSIBLE_REMOTE_USER:-intelliconops}
+      ANSIBLE_PRIVATE_KEY_FILE: /workspace/ssh/automation_ed25519
+      ANSIBLE_CONFIG: /workspace/ansible/ansible.cfg
+      AUTOMATION_ALLOW_PRIVATE_TARGETS: ${AUTOMATION_ALLOW_PRIVATE_TARGETS:-false}
+      AWS_PAGER: ""
+      AWS_ROLES_ANYWHERE_CERTIFICATE: /workspace/aws-identity/worker.pem
+      AWS_ROLES_ANYWHERE_PRIVATE_KEY: /workspace/aws-identity/worker.key
+      INTELLICONOPS_IAC_ROOT: /var/lib/intelliconops/iac
+      INTELLICONOPS_IAC_MODULE_ROOT: /workspace/iac/modules
+      INTELLICONOPS_IAC_ARTIFACT_KEY: ${INTELLICONOPS_IAC_ARTIFACT_KEY:?INTELLICONOPS_IAC_ARTIFACT_KEY is required}
+      TF_PLUGIN_CACHE_DIR: /var/cache/intelliconops/tofu/plugins
+    volumes:
+      - automation_ssh:/workspace/ssh
+      - wg_config:/etc/wireguard
+      - iac_state:/var/lib/intelliconops/iac
+      - tofu_plugin_cache:/var/cache/intelliconops/tofu/plugins
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; data=json.load(urllib.request.urlopen('http://localhost:8000/health')); assert data['status']=='ok' and data['opentofu']['available']"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  db:
+    image: ${DB_IMAGE:?DB_IMAGE is required}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_DATABASE:-intelliconops}
+      POSTGRES_USER: ${DB_USERNAME:-intelliconops}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: ${REDIS_IMAGE:?REDIS_IMAGE is required}
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  app_storage:
+  postgres_data:
+    name: ${POSTGRES_VOLUME_NAME:-intelliconops_postgres_data}
+  redis_data:
+  automation_ssh:
+  wg_config:
+  iac_state:
+  tofu_plugin_cache:

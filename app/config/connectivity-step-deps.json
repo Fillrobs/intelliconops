@@ -1,0 +1,187 @@
+{
+    "digital-ocean": {
+        "description": "Azure WireGuard router provisioning",
+        "fields": {
+            "location": {
+                "label": "Azure region",
+                "affected_steps": [1, 2, 4, 5, 6, 7, 8, 9, 10],
+                "note": "All region-scoped az commands. Changing region requires full re-provision."
+            },
+            "vnet_resource_group": {
+                "label": "VNet resource group",
+                "affected_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+                "note": "All az commands target this RG."
+            },
+            "vnet_name": {
+                "label": "VNet name",
+                "affected_steps": [1, 4, 5, 8],
+                "note": "Subnet updates and NSG association."
+            },
+            "workload_subnet_prefix": {
+                "label": "Workload subnet prefix",
+                "affected_steps": [1],
+                "note": "Only the subnet update step."
+            },
+            "azure_router_vm_size": {
+                "label": "Router VM size",
+                "affected_steps": [10],
+                "note": "Only the VM creation step. Step 9 auto-overrides this."
+            },
+            "azure_router_private_ip": {
+                "label": "Router VM private IP",
+                "affected_steps": [10],
+                "note": "Only the VM creation step."
+            },
+            "router_vm_name": {
+                "label": "Router VM name",
+                "affected_steps": [10, 11, 12],
+                "note": "VM creation and run-command steps."
+            },
+            "router_pip_name": {
+                "label": "Router public IP name",
+                "affected_steps": [6, 10],
+                "note": "NAT GW PIP and VM creation."
+            },
+            "nsg_name": {
+                "label": "NSG name",
+                "affected_steps": [2, 3, 5],
+                "note": "NSG creation, rules, and association."
+            },
+            "nat_gateway_name": {
+                "label": "NAT gateway name",
+                "affected_steps": [7, 8],
+                "note": "NAT GW creation and association."
+            },
+            "nat_public_ip_name": {
+                "label": "NAT public IP name",
+                "affected_steps": [6, 7],
+                "note": "PIP creation and NAT GW creation."
+            },
+            "wg_tunnel_subnet": {
+                "label": "WireGuard tunnel subnet",
+                "affected_steps": [3, 4, 12, 13, 14, 15],
+                "note": "NSG rules (SSH from WG), WG config generation, and verify. Re-run Steps 12-15."
+            },
+            "wg_listen_port": {
+                "label": "WireGuard listen port",
+                "affected_steps": [3, 12, 13],
+                "note": "NSG rule and WG config generation. Re-run Steps 12-13."
+            },
+            "do_public_ip": {
+                "label": "Host public IP",
+                "affected_steps": [3],
+                "note": "Optional NSG rule scoping."
+            }
+        }
+    },
+    "aws-vpc": {
+        "description": "AWS VPC + WireGuard EC2 router provisioning",
+        "fields": {
+            "aws_region": {
+                "label": "AWS region",
+                "affected_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21],
+                "note": "All aws commands. Changing region requires full re-provision."
+            },
+            "vpc_cidr": {
+                "label": "VPC CIDR",
+                "affected_steps": [1, 18, 19, 20],
+                "note": "VPC creation, WireGuard allowed routes, and verification."
+            },
+            "public_subnet_cidr": {
+                "label": "Public subnet CIDR",
+                "affected_steps": [4],
+                "note": "Only public subnet creation."
+            },
+            "private_subnet_cidr": {
+                "label": "Private subnet CIDR",
+                "affected_steps": [5, 8, 9, 17, 18],
+                "note": "Private subnet, route table, router route, and router NAT rules."
+            },
+            "wg_tunnel_subnet": {
+                "label": "WireGuard tunnel subnet",
+                "affected_steps": [11, 18, 19],
+                "note": "Security-group ingress, WireGuard configuration, and verification. Re-run Steps 11, 18-19."
+            },
+            "wg_listen_port": {
+                "label": "WireGuard listen port",
+                "affected_steps": [11, 18],
+                "note": "Security-group rule and WireGuard configuration. Re-run Steps 11 and 18."
+            },
+            "router_instance_type": {
+                "label": "Router instance type",
+                "affected_steps": [12],
+                "note": "Only EC2 launch. Changing size may require terminating and re-launching."
+            },
+            "router_private_ip": {
+                "label": "Router private IP",
+                "affected_steps": [12, 20],
+                "note": "Only EC2 launch."
+            },
+            "key_name": {
+                "label": "SSH key pair name",
+                "affected_steps": [12],
+                "note": "Only EC2 launch."
+            },
+            "host_public_ip": {
+                "label": "Host public IP",
+                "affected_steps": [11],
+                "note": "Optional SG rule scoping."
+            }
+        }
+    },
+    "gcp-vpc": {
+        "description": "GCP VPC + WireGuard Compute Engine router provisioning",
+        "fields": {
+            "gcp_region": {
+                "label": "GCP region",
+                "affected_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                "note": "All gcloud commands. Changing region requires full re-provision."
+            },
+            "gcp_subnet_cidr": {
+                "label": "Subnet CIDR",
+                "affected_steps": [2],
+                "note": "Only subnet creation."
+            },
+            "gcp_network_name": {
+                "label": "VPC network name",
+                "affected_steps": [1, 2, 3],
+                "note": "VPC creation and subnet/firewall attachment."
+            },
+            "gcp_subnet_name": {
+                "label": "Subnet name",
+                "affected_steps": [2, 5],
+                "note": "Subnet creation and VM placement."
+            },
+            "router_vm_name": {
+                "label": "Router VM name",
+                "affected_steps": [5, 6, 7, 11],
+                "note": "VM creation and SSH steps."
+            },
+            "gcp_router_machine_type": {
+                "label": "Router machine type",
+                "affected_steps": [5],
+                "note": "Only VM creation."
+            },
+            "router_private_ip": {
+                "label": "Router private IP",
+                "affected_steps": [5],
+                "note": "Only VM creation."
+            },
+            "wg_tunnel_subnet": {
+                "label": "WireGuard tunnel subnet",
+                "affected_steps": [3, 7, 8, 9, 10],
+                "note": "FW rule (SSH from WG), WG config on router, and verify. Re-run Steps 7-10."
+            },
+            "wg_listen_port": {
+                "label": "WireGuard listen port",
+                "affected_steps": [3, 7],
+                "note": "FW rule and WG config. Re-run Steps 3, 7."
+            },
+            "fw_rule_name": {
+                "label": "Firewall rule name",
+                "affected_steps": [3],
+                "note": "Only firewall rule creation."
+            }
+        }
+    }
+}

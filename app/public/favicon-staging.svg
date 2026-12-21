@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="IntelliconOps Staging">
+  <defs>
+    <linearGradient id="staging-gradient" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b9ddf4"/>
+      <stop offset="1" stop-color="#82bce2"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#staging-gradient)"/>
+  <path fill="#174f78" d="M19 47a11 11 0 0 1-1.2-21.9A15.5 15.5 0 0 1 47 29a9 9 0 0 1-1 18H19Zm0-6h27a3 3 0 1 0-1.2-5.8l-3.4 1.4.7-3.6a9.5 9.5 0 0 0-18.7-3.2l-.6 2.5-2.5-.2H19a4.5 4.5 0 0 0 0 9Z"/>
+</svg>

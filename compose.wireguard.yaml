@@ -1,0 +1,10 @@
+# Optional WireGuard overlay. Use only when the automation worker must manage
+# its own client tunnels:
+# docker compose -f compose.yaml -f compose.wireguard.yaml ...
+services:
+  python-worker:
+    user: "0:0"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun

@@ -1,0 +1,54 @@
+{
+    "providers": {
+        "azure": {
+            "label": "Microsoft Azure",
+            "icon": "bi-cloud",
+            "default_region": "uksouth",
+            "regions": ["uksouth", "ukwest", "northeurope", "westeurope", "eastus", "eastus2"],
+            "region_label": "Azure region",
+            "resource_group_label": "Resource group name",
+            "resource_group_hint": "rg-project-environment",
+            "connectivity_modes": ["none", "digital-ocean"]
+        },
+        "aws": {
+            "label": "Amazon Web Services",
+            "icon": "bi-clouds",
+            "default_region": "eu-west-2",
+            "regions": ["eu-west-2", "eu-west-1", "us-east-1", "us-east-2", "us-west-2"],
+            "region_label": "AWS region",
+            "resource_group_label": "Resource group / placement",
+            "resource_group_hint": "e.g. production",
+            "connectivity_modes": ["none", "aws-vpc"]
+        },
+        "gcp": {
+            "label": "Google Cloud Platform",
+            "icon": "bi-google",
+            "default_region": "europe-west2",
+            "regions": ["europe-west2", "europe-west1", "us-central1", "us-east1"],
+            "region_label": "GCP region",
+            "resource_group_label": "Project ID",
+            "resource_group_hint": "my-gcp-project",
+            "connectivity_modes": ["none", "gcp-vpc"]
+        },
+        "mock": {
+            "label": "Local simulator",
+            "icon": "bi-laptop",
+            "default_region": "simulator",
+            "regions": ["simulator"],
+            "region_label": "Simulator region",
+            "resource_group_label": "Group name",
+            "resource_group_hint": "sim-group",
+            "connectivity_modes": ["none"]
+        },
+        "hyperv": {
+            "label": "Microsoft Hyper-V",
+            "icon": "bi-hdd-network",
+            "default_region": "local",
+            "regions": ["local"],
+            "region_label": "Location",
+            "resource_group_label": "Host",
+            "resource_group_hint": "hyperv-host",
+            "connectivity_modes": ["none"]
+        }
+    }
+}

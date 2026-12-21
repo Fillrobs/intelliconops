@@ -1,0 +1,59 @@
+# syntax=docker/dockerfile:1
+
+# ---------------------------------------------------------------------------
+# IntelliconOps release image: PHP-FPM + queue worker (immutable, no bind mounts)
+# Build context: repository root.
+#   docker build -f deploy/docker/php/Dockerfile.release -t ghcr.io/fillrobs/intelliconops-app .
+# ---------------------------------------------------------------------------
+
+# --- Stage 1: Composer dependencies (runs package:discover) -----------------
+FROM composer:2 AS base
+WORKDIR /app
+
+# Install production dependencies and let Laravel's post-autoload-dump run
+# `artisan package:discover`, which writes bootstrap/cache/{packages,services}.php.
+COPY app/ ./
+RUN composer install --no-dev --no-interaction --prefer-dist --optimize-autoloader
+
+# --- Stage 2: Frontend build ------------------------------------------------
+FROM node:22-alpine AS assets
+WORKDIR /app
+
+COPY app/package.json app/package-lock.json ./
+RUN npm ci
+
+COPY app/ ./
+RUN npm run build
+
+# --- Stage 3: PHP-FPM runtime -----------------------------------------------
+FROM php:8.4.27-fpm-alpine@sha256:8193f7c711715c88452ebe51d4ee7769172a3fa917446a8820cf84192da2c555 AS runtime
+
+RUN apk add --no-cache su-exec postgresql17-client libpq-dev icu-dev icu-libs $PHPIZE_DEPS \
+    && apk upgrade --no-cache \
+    && docker-php-ext-install pdo_pgsql bcmath intl \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apk del $PHPIZE_DEPS
+
+WORKDIR /var/www/html
+
+COPY --from=base /app ./
+COPY --from=assets /app/public/build ./public/build
+COPY LICENSE /usr/share/doc/intelliconops/LICENSE
+COPY NOTICE THIRD_PARTY_NOTICES.md /usr/share/doc/intelliconops/
+
+COPY deploy/docker/php/entrypoint.sh /usr/local/bin/intelliconops-entrypoint
+RUN chmod +x /usr/local/bin/intelliconops-entrypoint \
+    && mkdir -p storage/app/private storage/framework/cache storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && chown -R www-data:www-data storage bootstrap/cache
+
+# CI/CD owns the one-time migration step in staging and production.
+ENV RUN_MIGRATIONS=false
+
+HEALTHCHECK --interval=10s --timeout=5s --retries=12 \
+    CMD php -r 'new PDO(sprintf("pgsql:host=%s;port=%s;dbname=%s", getenv("DB_HOST"), getenv("DB_PORT"), getenv("DB_DATABASE")), getenv("DB_USERNAME"), getenv("DB_PASSWORD"));' || exit 1
+
+USER www-data
+
+ENTRYPOINT ["intelliconops-entrypoint"]
+CMD ["php-fpm"]

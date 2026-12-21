@@ -1,0 +1,6 @@
+@extends('layouts.app')
+@section('title', 'Jobs')
+@section('content')
+<div class="mb-4"><div class="eyebrow">AUTOMATION</div><h1 class="page-title">Provisioning jobs</h1><p class="text-secondary">A durable record of approvals and cloud operations.</p></div>
+<div class="card panel-card"><div class="table-responsive"><table class="table table-hover align-middle mb-0 card-responsive"><thead><tr><th>Job</th><th>VM</th><th>Group</th><th>Action</th><th>Requester</th><th>Status</th><th>Created</th></tr></thead><tbody>@forelse($jobs as $job)<tr><td data-label="Job"><a href="{{ route('jobs.show',$job) }}" class="fw-semibold">#{{ $job->id }}</a></td><td data-label="VM">{{ $job->virtualMachine?->name ?? 'Removed' }}</td><td data-label="Group">{{ $job->virtualMachine?->group?->name }}</td><td data-label="Action" class="text-capitalize">{{ $job->action }}</td><td data-label="Requester">{{ $job->requester->name }}</td><td data-label="Status"><span class="status status-{{ $job->status->value }}">{{ str($job->status->value)->replace('_',' ') }}</span></td><td data-label="Created">{{ $job->created_at->diffForHumans() }}</td></tr>@empty<tr><td colspan="7" class="empty-state">No jobs found.</td></tr>@endforelse</tbody></table></div>@if($jobs->hasPages())<div class="card-footer bg-white">{{ $jobs->links() }}</div>@endif</div>
+@endsection
