@@ -166,8 +166,9 @@ Git commit rather than the working filesystem.
 
 ## Publish a release from GitHub CLI
 
-The tag-triggered `Release` workflow is the publication path. It runs the
-reusable CI workflow, builds and publishes the three Linux AMD64 candidate
+The tag-triggered `Release` workflow is the publication path. Release tags are
+created only from commits whose protected-branch CI passed. It builds and
+publishes the three Linux AMD64 candidate
 images, pushes registry attestations, creates SPDX SBOMs, fails when an
 IntelliconOps-owned image has fixable high or critical vulnerabilities,
 records upstream database and Redis findings as review evidence, packages the

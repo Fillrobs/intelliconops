@@ -17,12 +17,8 @@ env:
   TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   publish:
     name: Publish release candidate
-    needs: ci
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -115,9 +111,11 @@ jobs:
           for value in "$app" "$web" "$worker"; do
             [[ "$value" =~ ^sha256:[0-9a-f]{64}$ ]]
           done
-          echo "app=$app" >>"$GITHUB_OUTPUT"
-          echo "web=$web" >>"$GITHUB_OUTPUT"
-          echo "worker=$worker" >>"$GITHUB_OUTPUT"
+          {
+            echo "app=$app"
+            echo "web=$web"
+            echo "worker=$worker"
+          } >>"$GITHUB_OUTPUT"
 
       - name: Attest application image
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
