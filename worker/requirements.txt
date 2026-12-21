@@ -1,6 +1,6 @@
 fastapi==0.168.1
 uvicorn[standard]==0.35.0
-pydantic-settings==2.10.1
+pydantic-settings==2.16.4
 azure-identity==1.23.1
 azure-mgmt-compute==36.0.0
 azure-mgmt-network==29.0.0
