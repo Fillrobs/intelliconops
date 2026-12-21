@@ -47,7 +47,7 @@ are isolated and deterministic.
 ./scripts/phpunit tests/Feature/AutomationWorkflowRunServiceTest.php   # one file
 ```
 
-This is also the command the VS Code *"PHPUnit Test Explorer"* extension runs
+This is also the command the VS Code _"PHPUnit Test Explorer"_ extension runs
 (see `.vscode/settings.json`).
 
 ---
@@ -158,7 +158,53 @@ python3 scripts/package_release.py \
 
 The output archive includes only the reviewed release Compose files, public
 documentation, licences/notices and a secret-empty environment template. It
-contains `release-manifest.json` and `SHA256SUMS`; secrets and source trees are
-not included. The command verifies that each image provides a Linux AMD64
-manifest and exports bundle inputs from the named Git commit rather than the
-working filesystem.
+contains `release-manifest.json` and `SHA256SUMS`; the archive has a separate
+`.sha256` release asset. Exact-image SPDX SBOMs are attached as release assets.
+Secrets and source trees are not included. The command verifies that each
+image provides a Linux AMD64 manifest and exports bundle inputs from the named
+Git commit rather than the working filesystem.
+
+## Publish a release from GitHub CLI
+
+The tag-triggered `Release` workflow is the publication path. It runs the
+reusable CI workflow, builds and publishes the three Linux AMD64 candidate
+images, pushes registry attestations, creates SPDX SBOMs, fails when an
+IntelliconOps-owned image has fixable high or critical vulnerabilities,
+records upstream database and Redis findings as review evidence, packages the
+exact tagged commit, attests the package and evidence, and creates the GitHub
+Release.
+
+After the release workflow and its environment approval have been merged to
+`main`, verify the candidate commit, then publish it from a clean worktree:
+
+```bash
+release=v1.0.0-rc.1
+release_sha=<40-character-tested-commit>
+gh run list --repo Fillrobs/intelliconops --workflow CI --branch main --limit 1
+git rev-parse --verify "${release_sha}^{commit}"
+git tag -s "$release" "$release_sha"
+git push origin "$release"
+gh run list --repo Fillrobs/intelliconops --workflow Release --limit 5
+gh run watch --repo Fillrobs/intelliconops
+```
+
+The `release` environment must require owner approval before the publication
+job runs. Do not approve it until the exact candidate images, clean-host
+installation, recovery evidence, upstream vulnerability reports and release
+documentation have been reviewed.
+
+After the workflow completes, verify the public endpoint and assets:
+
+```bash
+gh release view "$release" --repo Fillrobs/intelliconops
+gh release download "$release" --repo Fillrobs/intelliconops --dir /tmp/intelliconops-release
+(
+  cd /tmp/intelliconops-release
+  sha256sum --check ./*.sha256
+)
+```
+
+Prereleases use
+`https://github.com/Fillrobs/intelliconops/releases/tag/<tag>` for marketing
+links. Do not use the `releases/latest` URL until a supported stable release
+has been published and approved.

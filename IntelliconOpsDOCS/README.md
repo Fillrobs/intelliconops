@@ -14,10 +14,11 @@ The current release candidate includes:
 - Azure, AWS and Google Cloud automation adapters; and
 - optional, governed embedding retrieval through Ollama.
 
-> **Release status:** IntelliconOps is preparing for a public preview. These
-> documents describe the source candidate and are being validated as part of
-> that work. Production images and a supported public release have not yet
-> been published. Do not infer production support from this documentation.
+> **Release status:** `v1.0.0-rc.1` is available as a public preview. Its
+> GitHub Release provides immutable images, a Linux AMD64 deployment bundle,
+> checksums, SBOMs and provenance. This release candidate is not a generally
+> supported production release; review its evidence and known limitations
+> before deployment.
 
 ## Start here
 

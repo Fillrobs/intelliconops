@@ -1,20 +1,20 @@
 # IntelliconOps
 
 IntelliconOps is a self-hosted infrastructure automation and platform
-engineering control plane. This repository is the public-preview source
-candidate and is not yet a generally supported production release.
+engineering control plane. The `v1.0.0-rc.1` release candidate is available as a
+public preview; it is not a generally supported production release.
 
 ## Repository layout
 
-| Path | Purpose |
-| --- | --- |
-| `app/` | Laravel control plane, UI, queues and application tests |
-| `worker/` | FastAPI execution worker and Python tests |
-| `automation/ansible/` | Reviewed Ansible configuration and playbooks |
-| `automation/opentofu/` | Versioned OpenTofu modules |
-| `deploy/docker/` | Canonical development and release image definitions |
-| `scripts/` | Repository validation and developer utilities |
-| `IntelliconOpsDOCS/` | Curated installation, configuration and operations guides |
+| Path                   | Purpose                                                   |
+| ---------------------- | --------------------------------------------------------- |
+| `app/`                 | Laravel control plane, UI, queues and application tests   |
+| `worker/`              | FastAPI execution worker and Python tests                 |
+| `automation/ansible/`  | Reviewed Ansible configuration and playbooks              |
+| `automation/opentofu/` | Versioned OpenTofu modules                                |
+| `deploy/docker/`       | Canonical development and release image definitions       |
+| `scripts/`             | Repository validation and developer utilities             |
+| `IntelliconOpsDOCS/`   | Curated installation, configuration and operations guides |
 
 There is one source tree for each runtime component. Versioned paths such as
 `/v1/iac/plan` are HTTP API contracts, not filesystem directories.
@@ -48,5 +48,5 @@ material and licenses it under Apache-2.0; see [LICENSE](LICENSE),
 [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The
 checked-in project requires open-source components rather than a known paid
 proprietary software licence; external cloud, hosting and managed-service costs
-are separate. Publication remains subject to the recorded security,
+are separate. Public-preview publication is governed by the recorded security,
 dependency, IP and distribution release gates.

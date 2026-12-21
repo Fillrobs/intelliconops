@@ -6,7 +6,13 @@ Versioning once public releases begin.
 
 ## [Unreleased]
 
-Target release candidate: `v1.0.0-rc.1`.
+### Added
+
+No unreleased changes are recorded yet.
+
+## [v1.0.0-rc.1] - 2026-12-21
+
+Initial public preview release candidate.
 
 ### Added
 
@@ -33,6 +39,7 @@ Target release candidate: `v1.0.0-rc.1`.
 
 ## Releases
 
-No supported public version has been released yet. The first release entry will
-record its date, source tag, image/provenance locations, upgrade notes and any
-known limitations.
+`v1.0.0-rc.1` is a public preview, not a generally supported production
+release. Its GitHub Release contains the source tag, Linux AMD64 bundle,
+checksums, exact image digests, SPDX SBOMs, vulnerability evidence and build
+provenance.
