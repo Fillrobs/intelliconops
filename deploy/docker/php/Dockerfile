@@ -1,4 +1,4 @@
-FROM php:8.4.27-fpm-alpine
+FROM php:8.6.0-fpm-alpine
 
 RUN apk add --no-cache su-exec git postgresql17-client libpq-dev linux-headers icu-dev icu-libs $PHPIZE_DEPS \
     && docker-php-ext-install pdo_pgsql bcmath intl \
