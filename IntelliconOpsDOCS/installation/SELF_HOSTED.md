@@ -8,15 +8,15 @@ a hardened production bundle or a supported public release.
 
 The root `compose.dev.yaml` starts:
 
-| Service | Purpose |
-| --- | --- |
-| `nginx` | Web entry point on `APP_PORT` (default `8101`) |
-| `app` | Laravel/PHP-FPM application and migrations |
-| `queue` | Long-running Laravel jobs |
-| `scheduler` | Scheduled discovery, drift, backup and maintenance jobs |
-| `python-worker` | Authenticated provider and OpenTofu execution service |
-| `db` | PostgreSQL 17 with pgvector |
-| `redis` | Queue and cache backend |
+| Service         | Purpose                                                 |
+| --------------- | ------------------------------------------------------- |
+| `nginx`         | Web entry point on `APP_PORT` (default `8101`)          |
+| `app`           | Laravel/PHP-FPM application and migrations              |
+| `queue`         | Long-running Laravel jobs                               |
+| `scheduler`     | Scheduled discovery, drift, backup and maintenance jobs |
+| `python-worker` | Authenticated provider and OpenTofu execution service   |
+| `db`            | PostgreSQL 17 with pgvector                             |
+| `redis`         | Queue and cache backend                                 |
 
 There is no Ollama service in the current public-candidate Compose files. An
 operator enabling embeddings must provide a separately managed private Ollama
@@ -73,15 +73,16 @@ The seeded account uses the simulator. Before adding a real provider:
 
 Do not expose the source-built stack directly to the internet. Follow the
 [production preparation checklist](PRODUCTION.md). The public release process
-will publish immutable-image deployment instructions only after its clean-host
-install, upgrade and recovery gates pass.
+publishes immutable-image deployment instructions with the public preview
+bundle. Treat `v1.0.0-rc.1` as a candidate release and do not expose it to an
+unreviewed production environment.
 
 The checked-in `compose.yaml` already describes the intended immutable topology:
 digest-pinned image variables, no source bind mounts, no database host port and
 a web listener bound to the host's private loopback interface on
 `localhost:${WEB_PORT:-8202}`. It is a release input, not a replacement for the
-local quick start, because public images have not yet been published and
-migrations remain a deliberate external release step.
+local quick start. The release uses public digest-pinned images, and migrations
+remain a deliberate external release step.
 
 ## Immutable release candidate
 
