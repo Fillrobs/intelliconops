@@ -75,7 +75,29 @@ and the `SEED_PASSWORD` you selected:
 These accounts are only for the local demonstration. Do not seed them into a
 production installation.
 
-## 4. Check the installation
+## 4. Complete the safe first workflow
+
+This workflow exercises request, preflight, review, approval, queued execution
+and verification without cloud credentials or AI.
+
+1. Sign in as `member@intelliconops.test` with the `SEED_PASSWORD` you selected.
+2. Open **Virtual machines** and choose **Request VM**.
+3. Select **Test Group · Local simulator**.
+4. Use a unique hostname such as `evaluation-web-01`, select `sim-small`,
+   leave the OS disk at its suggested value and use any descriptive image
+   value, such as `ubuntu-24.04`.
+5. Leave the public IP and baseline Ansible options off. Run **Preflight** and
+   submit the build request. The job should stop at **Awaiting approval**.
+6. Sign out, then sign in as `owner@intelliconops.test` with the same password.
+7. Open **Jobs**, select the pending job and approve it.
+8. Wait for the queue to process the job. The successful finish line is a
+   **Succeeded** job with a running simulated VM and recorded job events.
+
+If a command or label differs from this sequence, treat that as evaluation
+feedback rather than guessing at an alternative private workflow. Capture the
+exact screen, command and redacted error.
+
+## 5. Check the installation
 
 ```bash
 docker compose -f compose.dev.yaml ps
@@ -90,7 +112,7 @@ docker compose -f compose.dev.yaml exec app php artisan intelliconops:backup cre
 docker compose -f compose.dev.yaml exec app php artisan intelliconops:backup list
 ```
 
-## Stop or remove the demonstration
+## 6. Stop or remove the demonstration
 
 Stop containers while keeping data:
 
@@ -98,9 +120,38 @@ Stop containers while keeping data:
 docker compose -f compose.dev.yaml down
 ```
 
-`docker compose -f compose.dev.yaml down -v` also deletes the Compose volumes and all local
-database, Redis, SSH, WireGuard and OpenTofu state. Use it only when you
-intend to erase the demonstration.
+The containers stop, but the named database and other Docker volumes remain.
+Restart with `python3 scripts/dev_up.py` and the existing evaluation data
+should remain.
+
+Destructive reset:
+
+```bash
+docker compose -f compose.dev.yaml down -v
+```
+
+This also deletes the Compose volumes and all local database, Redis, SSH,
+WireGuard and OpenTofu state. Use it only when you intend to erase the
+demonstration.
+
+Before either command, preserve troubleshooting evidence:
+
+```bash
+docker compose -f compose.dev.yaml ps
+docker compose -f compose.dev.yaml exec app php artisan intelliconops:doctor
+docker compose -f compose.dev.yaml logs --tail=200 app queue python-worker
+```
+
+After a non-destructive stop, verify that named volumes still exist without
+changing them:
+
+```bash
+docker volume ls --format '{{.Name}}' | grep '^intelliconops'
+```
+
+Do not use teardown commands on a shared, production or adopted-volume
+installation. Confirm the Compose project and
+[`POSTGRES_VOLUME_NAME`](../configuration/ENVIRONMENT_VARIABLES.md) first.
 
 Restart without rebuilding or re-seeding:
 
@@ -108,7 +159,7 @@ Restart without rebuilding or re-seeding:
 python3 scripts/dev_up.py
 ```
 
-## Next steps
+## 7. Next steps
 
 - Review [self-hosting](SELF_HOSTED.md) before changing the stack.
 - Read [production preparation](PRODUCTION.md) before exposing any endpoint.
