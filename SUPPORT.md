@@ -1,17 +1,44 @@
 # Support
 
-Use GitHub Discussions or issues only after a public release establishes the
-selected support channel. Use the appropriate category:
+IntelliconOps is a public preview. Support is best-effort and the release is
+not backed by a production service-level agreement.
 
-- installation or startup failure;
-- reproducible bug with exact commit and host details;
-- feature request or roadmap question;
-- security report through the private process in `SECURITY.md`.
+## Choose the right channel
 
-Before filing a bug, reproduce it with no private configuration:
+- Use [GitHub Discussions](https://github.com/Fillrobs/intelliconops/discussions)
+  for installation questions, usage questions, ideas and evaluation results.
+- Use [GitHub Issues](https://github.com/Fillrobs/intelliconops/issues)
+  for reproducible defects and clearly scoped documentation or contribution
+  tasks.
+- Use the private route in [SECURITY.md](SECURITY.md) for vulnerabilities.
+  Never disclose exploitable findings in public.
 
-1. Use a fresh clone and the documented environment example.
-2. Run `docker compose -f compose.dev.yaml config -q`.
-3. Record the OS, architecture, Docker/Compose versions and relevant service
-   health output.
-4. Redact credentials and private hostnames.
+## What to include
+
+For an installation or defect report, include:
+
+- the exact release or commit;
+- operating system and CPU architecture;
+- Docker Engine and Docker Compose versions;
+- host resources and whether the test used WSL2;
+- the failing command and expected versus actual result;
+- `intelliconops:doctor` output with secrets removed; and
+- relevant logs with credentials, tokens, hostnames and customer data redacted.
+
+Before reporting, reproduce from a clean clone where practical and run:
+
+```bash
+docker compose -f compose.dev.yaml config -q
+docker compose -f compose.dev.yaml exec app php artisan intelliconops:doctor
+```
+
+## Response expectations
+
+During an announced evaluation campaign, the maintainer aims to acknowledge
+new public reports within one working day. Acknowledgement does not imply that
+a fix can be delivered immediately. Severity, reproducibility, release impact
+and maintainer capacity determine prioritisation.
+
+The project does not provide guaranteed emergency, incident-response, cloud
+account or production-recovery support. Operators remain responsible for
+backups, access control, infrastructure changes and recovery.

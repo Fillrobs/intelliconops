@@ -1,0 +1,32 @@
+name: Documentation problem
+description: Report missing, misleading, outdated or unsafe documentation.
+labels:
+  - documentation
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Documentation URL or file
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Explain what the reader cannot understand or safely complete.
+    validations:
+      required: true
+  - type: textarea
+    id: proposed-change
+    attributes:
+      label: Suggested correction
+      description: Include the tested command or outcome where possible.
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety checks
+      options:
+        - label: I did not include credentials, private configuration or customer data.
+          required: true

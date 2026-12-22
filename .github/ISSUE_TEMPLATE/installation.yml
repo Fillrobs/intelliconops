@@ -1,0 +1,60 @@
+name: Installation problem
+description: Report a reproducible problem with the public-preview installation or first run.
+labels:
+  - installation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include credentials, `.env` contents, tokens, cloud identifiers, customer data or private hostnames. Security concerns must use the private security route.
+  - type: input
+    id: release
+    attributes:
+      label: Exact release or commit
+      placeholder: v1.0.0-rc.1
+    validations:
+      required: true
+  - type: input
+    id: operating-system
+    attributes:
+      label: Operating system and architecture
+      placeholder: Ubuntu 24.04, Linux AMD64
+    validations:
+      required: true
+  - type: input
+    id: docker
+    attributes:
+      label: Docker Engine and Compose versions
+      placeholder: Paste the output of docker version and docker compose version
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start from a clean supported installation and list each command or action.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted diagnostics
+      description: Include the failing output and sanitized intelliconops:doctor output.
+      render: text
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety checks
+      options:
+        - label: I removed secrets, credentials, tokens and private hostnames.
+          required: true
+        - label: I tested the documented release or exact commit, not an unrelated development state.
+          required: true

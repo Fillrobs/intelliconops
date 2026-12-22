@@ -1,0 +1,43 @@
+name: Reproducible bug
+description: Report behavior that differs from the documented product or safety boundary.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: Do not report exploitable vulnerabilities publicly. Use the private security route in SECURITY.md.
+  - type: input
+    id: release
+    attributes:
+      label: Exact release or commit
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Include the smallest reproducible sequence.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Environment and redacted evidence
+      description: Include OS, architecture, Docker/Compose versions and relevant sanitised logs.
+    validations:
+      required: true
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Report safety
+      options:
+        - label: I searched existing issues and did not find this report.
+          required: true
+        - label: I removed credentials, tokens, private endpoints and customer data.
+          required: true

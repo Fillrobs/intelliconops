@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Installation question or evaluation result
+    url: https://github.com/Fillrobs/intelliconops/discussions
+    about: Ask for help or share a reproducible evaluation result.
+  - name: Private security report
+    url: https://github.com/Fillrobs/intelliconops/security/advisories/new
+    about: Report a possible vulnerability privately.
