@@ -63,7 +63,7 @@ by default and use a separately managed, private Ollama endpoint when enabled.
 - [Security policy](SECURITY.md)
 - [Changelog](CHANGELOG.md)
 - [Roadmap](ROADMAP.md)
-- [Apache License 2.0](LICENSE)
+- [Apache License 2.0](../LICENSE)
 - [Ownership and third-party notices](../THIRD_PARTY_NOTICES.md)
 
 ## Screenshots and video

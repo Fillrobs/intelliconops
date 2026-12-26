@@ -57,5 +57,5 @@ request.
 - Screenshots and fixtures use synthetic data and approved assets.
 
 By submitting a contribution, you agree that it is licensed under the
-[Apache License 2.0](LICENSE), consistent with the repository’s contribution
+[Apache License 2.0](../LICENSE), consistent with the repository’s contribution
 terms.
