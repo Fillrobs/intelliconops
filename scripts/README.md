@@ -5,6 +5,18 @@ repository root; do not assume a particular user's home directory.
 
 ---
 
+## `check_markdown_links.py`
+
+Checks repository-local links in tracked Markdown documentation while ignoring
+external URLs, anchors, mail links, code blocks and generated dependency or
+vendor directories. It has no third-party dependencies:
+
+```bash
+python3 scripts/check_markdown_links.py
+```
+
+---
+
 ## `dev_up.py`
 
 Starts the source-built development stack while preserving database identity:

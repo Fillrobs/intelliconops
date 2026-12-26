@@ -20,6 +20,7 @@ Run the smallest relevant checks before opening a pull request:
 cd app && ./vendor/bin/pint --test && php artisan test
 cd worker && python3 -m pytest -q
 docker compose -f compose.dev.yaml config -q
+python3 scripts/check_markdown_links.py
 ```
 
 ## Contributions
