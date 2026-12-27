@@ -139,7 +139,7 @@ class AutomationWorkflowDefinitionValidator
 
                 continue;
             }
-            if ($blueprintVersion->status !== 'published' || ! $blueprintVersion->published_at) {
+            if (! $blueprintVersion->isExecutionEligible() || (! $blueprintVersion->published_at && $blueprintVersion->approved_review_id === null)) {
                 $errors[] = "Step '{$key}' must reference a published Blueprint version.";
             }
             if (! $blueprintVersion->blueprint || $blueprintVersion->blueprint->status === 'retired') {
@@ -147,11 +147,6 @@ class AutomationWorkflowDefinitionValidator
             } else {
                 $providers[] = $blueprintVersion->blueprint->provider;
             }
-            if (collect($blueprintVersion->workflow_definition['steps'] ?? [])
-                ->contains(fn (array $definition) => ($definition['type'] ?? null) === 'opentofu')) {
-                $errors[] = "Step '{$key}' cannot use an OpenTofu provisioning Blueprint against an existing VM.";
-            }
-
             $targetSchema = $this->validatedBlueprintSchema($blueprintVersion->schema ?? [], $key, 'input', $errors);
             $outputSchema = $this->validatedBlueprintSchema($blueprintVersion->output_schema ?? [], $key, 'output', $errors);
             $condition = $this->validateCondition(

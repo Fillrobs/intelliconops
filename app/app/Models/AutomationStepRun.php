@@ -16,6 +16,8 @@ class AutomationStepRun extends Model
 
     public const WAITING_APPROVAL = 'waiting_approval';
 
+    public const WAITING_RELEASE = 'waiting_release';
+
     public const RETRY_WAIT = 'retry_wait';
 
     public const SUCCEEDED = 'succeeded';

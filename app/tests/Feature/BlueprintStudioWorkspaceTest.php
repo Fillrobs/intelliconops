@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Models\Blueprint;
+use App\Models\ApiToken;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\BlueprintSourceRedactor;
@@ -16,6 +17,214 @@ use Tests\TestCase;
 class BlueprintStudioWorkspaceTest extends TestCase
 {
     use RefreshDatabase;
+
+    public function test_version_migration_requires_confirmation_and_preserves_draft_content(): void
+    {
+        $author = $this->user('administrator');
+        $blueprint = Blueprint::create([
+            'name' => 'version-migration-test',
+            'label' => 'Version migration',
+            'category' => 'Compute',
+            'version' => '1.0.3',
+            'base_version' => '1.0.2',
+            'status' => 'draft',
+            'provider' => 'aws',
+            'schema' => $this->schema(),
+            'defaults' => ['size' => 't3.micro'],
+            'workflow_definition' => ['version' => 1, 'steps' => []],
+        ]);
+
+        $this->actingAs($author)->post(route('blueprints.draft', $blueprint), [
+            'expected_version' => '1.0.3',
+        ])->assertSessionHasErrors('confirm_version_migration');
+        $this->assertSame('1.0.3', $blueprint->fresh()->version);
+
+        $this->post(route('blueprints.draft', $blueprint), [
+            'expected_version' => '1.0.3',
+            'confirm_version_migration' => '1',
+        ])->assertRedirect(route('blueprints.studio', $blueprint))
+            ->assertSessionHas('success');
+
+        $migrated = $blueprint->fresh();
+        $this->assertSame('1.0.4', $migrated->version);
+        $this->assertSame('1.0.2', $migrated->base_version);
+        $this->assertSame(['size' => 't3.micro'], $migrated->defaults);
+        $this->assertSame('not_validated', $migrated->validation_status);
+        $this->assertDatabaseHas('audit_logs', [
+            'action' => 'blueprint.version_migrated',
+            'auditable_id' => $blueprint->id,
+        ]);
+
+        $migrated->update(['version' => '1.0.9']);
+        $this->assertSame('1.1.0', $migrated->fresh()->nextMigrationVersion());
+    }
+
+    public function test_manual_opentofu_bindings_and_internal_notes_are_saved_and_frozen_for_review(): void
+    {
+        $author = $this->user('administrator');
+        $reviewer = $this->user('blueprint_reviewer');
+        $workflow = ['version' => 1, 'steps' => [[
+            'key' => 'provision_vm', 'name' => 'Provision Ubuntu AWS VM', 'type' => 'opentofu',
+            'config' => ['module_key' => 'aws/linux_vm', 'module_version' => '1.0.0', 'inputs' => [
+                'region' => 'eu-west-2', 'name' => '{{ inputs.name }}', 'instance_type' => '{{ inputs.size }}',
+                'image' => 'ubuntu-24.04', 'subnet_id' => 'subnet-example',
+                'security_group_id' => '{{ platform.cloud_account.workload_security_group_id }}',
+                'key_name' => '{{ platform.cloud_account.key_name }}', 'root_volume_gb' => 32,
+            ]],
+        ]]];
+        $blueprint = Blueprint::create([
+            'name' => 'manual-opentofu-studio', 'label' => 'Manual OpenTofu', 'category' => 'Compute',
+            'version' => '1.0.0', 'status' => 'draft', 'provider' => 'aws', 'schema' => $this->schema(),
+            'defaults' => ['size' => 't3.micro'], 'workflow_definition' => $workflow,
+        ]);
+        $blueprint->refresh();
+        $this->actingAs($author)->get(route('blueprints.studio', $blueprint))->assertOk()
+            ->assertSee('Controlled module reference')
+            ->assertSee('Internal notes')
+            ->assertSee('Studio help')
+            ->assertSee('Explain these fields')
+            ->assertSee('data-studio-help-tab="studioHelpOpenTofuTab"', false)
+            ->assertSee('{{ blueprint.instance_type }}')
+            ->assertSee('All Studio tabs');
+
+        $this->post(route('blueprints.studio.validate', $blueprint))
+            ->assertRedirect(route('blueprints.studio', $blueprint).'#studio-validation')
+            ->assertSessionHas('error');
+        $this->get(route('blueprints.studio', $blueprint))
+            ->assertOk()
+            ->assertSee('Validation failed for revision')
+            ->assertSee('Open validation details')
+            ->assertSee('OpenTofu module source is not pinned', false)
+            ->assertSee('Confirm version migration to v1.0.1');
+        $content = "terraform {}\n";
+        $fileHash = hash('sha256', $content);
+        $manifest = ['module_key' => 'aws/linux_vm', 'module_version' => '1.0.0', 'algorithm' => 'sha256-path-file-v1',
+            'checksum' => hash('sha256', "main.tf\0{$fileHash}\n"), 'files' => [['path' => 'main.tf', 'sha256' => $fileHash, 'content' => $content]]];
+        $currentManifest = $manifest;
+        Http::fake(['*/v1/iac/module-source*' => function () use (&$currentManifest) {
+            return Http::response($currentManifest);
+        }]);
+        $this->getJson(route('blueprints.studio.module-source', ['blueprint' => $blueprint, 'module_key' => 'aws/linux_vm', 'module_version' => '1.0.0']))
+            ->assertOk()->assertJsonPath('checksum', $manifest['checksum'])->assertJsonPath('files.0.content', $content);
+        $workflow['steps'][0]['config']['module_source_checksum'] = $manifest['checksum'];
+
+        $workflow['steps'][0]['config']['inputs']['root_volume_gb'] = 64;
+        $workflow['steps'][0]['input_notes'] = ['root_volume_gb' => 'Allow room for application logs.', 'tags' => 'Optional for this environment.'];
+        $form = [
+            'revision' => $blueprint->revision, 'label' => $blueprint->label, 'category' => $blueprint->category,
+            'schema' => json_encode($blueprint->schema), 'defaults' => json_encode($blueprint->defaults),
+            'ui_hints' => '{}', 'maintenance_actions' => '[]', 'workflow_definition' => json_encode($workflow),
+        ];
+        $invalid = $workflow;
+        $invalid['steps'][0]['input_notes']['unknown_input'] = 'Invalid note';
+        $this->put(route('blueprints.studio.update', $blueprint), [...$form, 'workflow_definition' => json_encode($invalid)])
+            ->assertSessionHasErrors('workflow_definition');
+        $invalid = $workflow;
+        $invalid['steps'][0]['config']['inputs']['key_name'] = 'unapproved-key';
+        $this->put(route('blueprints.studio.update', $blueprint), [...$form, 'workflow_definition' => json_encode($invalid)])
+            ->assertSessionHasErrors('workflow_definition');
+        $this->put(route('blueprints.studio.update', $blueprint), $form)->assertRedirect()->assertSessionHasNoErrors();
+        $blueprint->refresh();
+        $this->assertSame('stale', $blueprint->validation_status);
+        $this->assertSame($workflow, $blueprint->workflow_definition);
+        $this->assertArrayNotHasKey('input_notes', $blueprint->workflow_definition['steps'][0]['config']['inputs']);
+
+        config(['services.deepseek.api_key' => null, 'services.workflow_authoring.url' => 'https://authoring.example.test/revise']);
+        $proposal = app(BlueprintSourceService::class)->fromBlueprint($blueprint);
+        unset($proposal['spec']['workflow_definition']['steps'][0]['input_notes']);
+        $proposal['spec']['workflow_definition']['steps'][0]['config']['inputs']['root_volume_gb'] = 128;
+        Http::fake(['https://authoring.example.test/*' => function ($request) use ($proposal) {
+            $this->assertStringNotContainsString('Allow room for application logs.', $request->body());
+
+            return Http::response(['blueprint_revision' => [
+                'change_summary' => 'Increase the boot disk.', 'changed_sections' => ['workflow_definition'], 'blueprint_draft' => $proposal,
+            ]]);
+        }]);
+        $this->postJson(route('blueprints.studio.ai-proposal', $blueprint), ['prompt' => 'Increase the boot disk to 128 GiB.'])
+            ->assertOk()
+            ->assertJsonPath('proposal.workflow_definition.steps.0.config.inputs.root_volume_gb', 128)
+            ->assertJsonPath('proposal.workflow_definition.steps.0.input_notes.root_volume_gb', 'Allow room for application logs.');
+        $this->assertSame($workflow, $blueprint->fresh()->workflow_definition);
+        $this->post(route('blueprints.studio.validate', $blueprint))->assertSessionHas('success');
+        $blueprint->refresh();
+        $this->postJson(route('blueprints.reviews.store', $blueprint), [
+            'revision' => $blueprint->revision, 'bundle_checksum' => $blueprint->bundle_checksum,
+        ])->assertCreated();
+        $review = $blueprint->changeReviews()->sole();
+        $this->actingAs($reviewer)->get(route('blueprints.reviews.show', $review))->assertOk()
+            ->assertSee('Allow room for application logs.')
+            ->assertSee('Optional for this environment.')
+            ->assertSee($manifest['checksum']);
+        $projection = $this->getJson(route('blueprints.reviews.show', $review))
+            ->assertOk()
+            ->assertJsonPath('open_tofu.step_count', 1)
+            ->assertJsonPath('open_tofu.steps.0.position', 1)
+            ->assertJsonPath('open_tofu.steps.0.source_checksum', $manifest['checksum'])
+            ->assertJsonPath('open_tofu.all_sources_pinned', true)
+            ->json('open_tofu.steps.0.inputs');
+        $this->assertSame(
+            'Optional for this environment.',
+            collect($projection)->firstWhere('name', 'tags')['internal_note'],
+        );
+        $this->getJson(route('blueprints.reviews.module-source', ['review' => $review, 'module_key' => 'aws/linux_vm', 'module_version' => '1.0.0']))
+            ->assertOk()->assertJsonPath('checksum', $manifest['checksum']);
+        $this->assertSame($workflow, $review->source_bundle['spec']['workflow_definition']);
+
+        $changedContent = "terraform {}\n# changed in the worker\n";
+        $changedHash = hash('sha256', $changedContent);
+        $currentManifest['files'][0] = ['path' => 'main.tf', 'sha256' => $changedHash, 'content' => $changedContent];
+        $currentManifest['checksum'] = hash('sha256', "main.tf\0{$changedHash}\n");
+        $reviewSource = route('blueprints.reviews.module-source', ['review' => $review, 'module_key' => 'aws/linux_vm', 'module_version' => '1.0.0']);
+        $this->getJson($reviewSource)->assertConflict()->assertJsonMissing(['content' => $changedContent]);
+        $this->postJson(route('blueprints.reviews.decide', [$review, 'approved']), ['bundle_checksum' => $review->bundle_checksum])->assertConflict();
+        $this->assertSame('pending', $review->fresh()->status);
+        $this->actingAs($this->user('blueprint_operator'))->getJson($reviewSource)->assertForbidden();
+        $currentManifest = $manifest;
+        $this->actingAs($reviewer)->postJson(route('blueprints.reviews.decide', [$review, 'approved']), ['bundle_checksum' => $review->bundle_checksum])->assertOk();
+        $version = $blueprint->fresh()->requestableVersion();
+        $this->assertSame($manifest['checksum'], $version->workflow_definition['steps'][0]['config']['module_source_checksum']);
+        $this->get(route('blueprints.versions.source', [$blueprint, $version->version]))
+            ->assertOk()
+            ->assertSee('Controlled module reference')
+            ->assertSee($manifest['checksum']);
+        $this->getJson(route('blueprints.versions.module-source', [
+            'blueprint' => $blueprint,
+            'version' => $version->version,
+            'module_key' => 'aws/linux_vm',
+            'module_version' => '1.0.0',
+        ]))->assertOk()->assertJsonPath('checksum', $manifest['checksum']);
+        $this->getJson(route('blueprints.show', $blueprint))
+            ->assertOk()
+            ->assertJsonPath('open_tofu.identity.version_id', $version->id)
+            ->assertJsonPath('open_tofu.steps.0.source_checksum', $manifest['checksum']);
+        $raw = 'review-source-token';
+        ApiToken::create([
+            'user_id' => $reviewer->id,
+            'name' => 'Review source',
+            'token' => ApiToken::hashToken($raw),
+            'permissions' => ['blueprints.review'],
+        ]);
+        $this->withToken($raw)->getJson('/api/blueprints/'.$blueprint->id.'/versions/'.$version->version.'/module-source?module_key=aws%2Flinux_vm&module_version=1.0.0')
+            ->assertOk()
+            ->assertJsonPath('checksum', $manifest['checksum']);
+        $deniedRaw = 'restricted-source-token';
+        ApiToken::create([
+            'user_id' => $reviewer->id,
+            'name' => 'Jobs only',
+            'token' => ApiToken::hashToken($deniedRaw),
+            'permissions' => ['jobs.view'],
+        ]);
+        $this->withToken($deniedRaw)->getJson('/api/blueprints/'.$blueprint->id.'/versions/'.$version->version.'/module-source?module_key=aws%2Flinux_vm&module_version=1.0.0')
+            ->assertForbidden();
+
+        $blueprint->createNewDraft('1.1.0', $author->id);
+        $this->actingAs($reviewer)->getJson(route('blueprints.versions.module-source', [
+            'blueprint' => $blueprint,
+            'version' => $version->version,
+            'module_key' => 'aws/linux_vm',
+            'module_version' => '1.0.0',
+        ]))->assertOk()->assertJsonPath('checksum', $manifest['checksum']);
+    }
 
     public function test_published_source_is_visible_and_draft_source_is_revisioned_and_validated(): void
     {
@@ -48,10 +257,15 @@ class BlueprintStudioWorkspaceTest extends TestCase
         $this->actingAs($viewer)->get(route('blueprints.studio', $blueprint))
             ->assertOk()
             ->assertSee('Blueprint Studio')
+            ->assertSee('Blueprint Studio help')
+            ->assertSee('Editing and approval')
             ->assertSee('synchronize_postgres_password')
             ->assertSee('Published versions and executed job snapshots are immutable');
 
-        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), ['version' => '1.1.0'])->assertRedirect();
+        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), [
+            'expected_version' => '1.0.0',
+            'confirm_version_migration' => '1',
+        ])->assertRedirect();
         $draft = $blueprint->fresh();
         $this->assertTrue($draft->isRequestable());
         $this->assertSame('1.0.0', $draft->requestableVersion()?->version);
@@ -103,9 +317,9 @@ class BlueprintStudioWorkspaceTest extends TestCase
         ]);
         $this->actingAs($admin)->get(route('blueprints.studio', $draft))
             ->assertOk()
-            ->assertSee('Publish v1.1.0')
+            ->assertSee('Submit for review')
             ->assertSee('publishBlueprintModal')
-            ->assertSee('This publishes saved revision');
+            ->assertSee('will be frozen for review');
     }
 
     public function test_deepseek_studio_proposal_is_reviewable_and_does_not_modify_the_draft(): void

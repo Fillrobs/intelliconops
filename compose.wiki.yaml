@@ -1,0 +1,16 @@
+name: intelliconops-wiki
+
+services:
+  wiki:
+    build:
+      context: .
+      dockerfile: deploy/wiki/Dockerfile
+      args:
+        WIKI_DOCS_COMMIT: ${WIKI_DOCS_COMMIT:-unrecorded-build-input}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${WIKI_PORT:-8203}:8080"

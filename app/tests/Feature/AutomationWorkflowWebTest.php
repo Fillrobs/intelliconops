@@ -8,6 +8,8 @@ use App\Jobs\ManageVirtualMachine;
 use App\Models\AutomationRun;
 use App\Models\AutomationStepRun;
 use App\Models\AutomationWorkflow;
+use App\Models\AutomationWorkflowVersion;
+use App\Models\Blueprint;
 use App\Models\CloudAccount;
 use App\Models\Notification;
 use App\Models\Role;
@@ -34,7 +36,7 @@ class AutomationWorkflowWebTest extends TestCase
     {
         $administrator = $this->administrator();
         $virtualMachine = $this->virtualMachine($administrator);
-        app(WorkflowDemonstrationService::class)->install('mock', $administrator);
+        $this->installLegacyDemonstration('mock', $administrator);
         $workflow = AutomationWorkflow::query()->sole();
 
         $this->actingAs($administrator)
@@ -117,7 +119,7 @@ class AutomationWorkflowWebTest extends TestCase
     {
         $administrator = $this->administrator();
         $virtualMachine = $this->virtualMachine($administrator);
-        $version = app(WorkflowDemonstrationService::class)->install('mock', $administrator);
+        $version = $this->installLegacyDemonstration('mock', $administrator);
         Queue::fake();
         $run = app(AutomationWorkflowRunner::class)->start($version, $virtualMachine, [], $administrator);
         $outsider = User::factory()->create([
@@ -231,7 +233,7 @@ class AutomationWorkflowWebTest extends TestCase
     {
         $administrator = $this->administrator();
         $virtualMachine = $this->virtualMachine($administrator);
-        $version = app(WorkflowDemonstrationService::class)->install('mock', $administrator);
+        $version = $this->installLegacyDemonstration('mock', $administrator);
         Queue::fake();
         Http::fake(['*/v1/automation/jobs/*/cancel' => Http::response(['cancelled' => true])]);
         $run = app(AutomationWorkflowRunner::class)->start($version, $virtualMachine, [], $administrator);
@@ -266,7 +268,7 @@ class AutomationWorkflowWebTest extends TestCase
         $administrator = $this->administrator();
         $account = $this->wireGuardAccount($administrator);
         $virtualMachine = $this->cloudVirtualMachine($administrator, $account);
-        app(WorkflowDemonstrationService::class)->install('azure', $administrator);
+        $this->installLegacyDemonstration('azure', $administrator);
         $workflow = AutomationWorkflow::query()->sole();
         Http::fake([
             '*/v1/wireguard/status' => Http::response([
@@ -304,7 +306,7 @@ class AutomationWorkflowWebTest extends TestCase
         $administrator = $this->administrator();
         $account = $this->wireGuardAccount($administrator);
         $virtualMachine = $this->cloudVirtualMachine($administrator, $account);
-        app(WorkflowDemonstrationService::class)->install('azure', $administrator);
+        $this->installLegacyDemonstration('azure', $administrator);
         $workflow = AutomationWorkflow::query()->sole();
         Http::fake([
             '*/v1/wireguard/status' => Http::response([
@@ -338,6 +340,16 @@ class AutomationWorkflowWebTest extends TestCase
         return User::factory()->create([
             'role_id' => Role::where('name', 'administrator')->value('id'),
         ]);
+    }
+
+    private function installLegacyDemonstration(string $provider, User $administrator): AutomationWorkflowVersion
+    {
+        $demo = app(WorkflowDemonstrationService::class);
+        $draft = $demo->install($provider, $administrator);
+        // These existing workflow tests exercise pre-adoption compatibility.
+        Blueprint::whereIn('id', $draft->steps->pluck('blueprintVersion.blueprint_id'))->update(['catalogue_review_required' => false]);
+
+        return $demo->install($provider, $administrator);
     }
 
     private function virtualMachine(User $administrator): VirtualMachine
@@ -458,7 +470,7 @@ class AutomationWorkflowWebTest extends TestCase
         Queue::fake();
         $administrator = $this->administrator();
         $virtualMachine = $this->virtualMachine($administrator);
-        $version = app(WorkflowDemonstrationService::class)->install('mock', $administrator);
+        $version = $this->installLegacyDemonstration('mock', $administrator);
         $managerRole = Role::create([
             'name' => 'browser_workflow_manager',
             'label' => 'Browser Workflow manager',

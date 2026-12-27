@@ -14,6 +14,8 @@ use App\Models\User;
 use App\Models\VirtualMachine;
 use App\Models\VmGroup;
 use App\Services\AutomationWorkflowRunner;
+use App\Services\BlueprintChangeReviewService;
+use App\Services\BlueprintSourceService;
 use App\Services\CloudWorker;
 use App\Services\WorkflowDemonstrationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -27,6 +29,32 @@ class WorkflowDemonstrationTest extends TestCase
 {
     use RefreshDatabase;
 
+    public function test_new_demonstration_publishes_only_after_its_components_are_independently_adopted(): void
+    {
+        $roleId = Role::where('name', 'administrator')->value('id');
+        $author = User::factory()->create(['role_id' => $roleId]);
+        $reviewer = User::factory()->create(['role_id' => $roleId]);
+        $demo = app(WorkflowDemonstrationService::class);
+        $draft = $demo->install('mock', $author);
+        $this->assertSame('draft', $draft->status);
+        $this->assertNull($demo->published('mock'));
+        Http::fake(function (Request $request) {
+            return Http::response(['checks' => collect($request['steps'])->map(fn ($step) => ['key' => $step['key'], 'status' => 'pass', 'message' => 'Valid'])->all()]);
+        });
+        $reviews = app(BlueprintChangeReviewService::class);
+        $sources = app(BlueprintSourceService::class);
+        foreach ($draft->steps as $step) {
+            $version = $step->blueprintVersion;
+            $checksum = $sources->checksum($sources->fromVersion($version));
+            $review = $reviews->submitAdoption($version, $author, $checksum, 'Adopt demonstration component');
+            $reviews->decide($review, $reviewer, 'approved', $checksum, null);
+        }
+        $published = $demo->install('mock', $author);
+        $this->assertSame($draft->id, $published->id);
+        $this->assertTrue($published->is_published);
+        $this->assertSame($draft->steps->pluck('blueprint_version_id')->all(), $published->steps->pluck('blueprint_version_id')->all());
+    }
+
     public function test_demo_installs_idempotently_and_executes_through_the_supported_command(): void
     {
         $admin = User::factory()->create([
@@ -35,6 +63,8 @@ class WorkflowDemonstrationTest extends TestCase
         $vm = $this->virtualMachine($admin);
 
         $installed = app(WorkflowDemonstrationService::class)->install('mock', $admin);
+        $this->assertSame('draft', $installed->status);
+        $this->assertTrue($installed->steps->every(fn ($step) => ! $step->blueprintVersion->isExecutionEligible()));
         $this->assertSame(
             ['Gather Facts', 'Install Apache', 'Deploy Hello World', 'Verify Website'],
             $installed->steps->pluck('name')->all(),
@@ -48,6 +78,9 @@ class WorkflowDemonstrationTest extends TestCase
                 'type' => 'object',
             ], JSON_THROW_ON_ERROR),
         ]);
+        // Exercise the supported legacy-compatibility path for installations
+        // whose demonstration components predate catalogue adoption.
+        Blueprint::whereIn('id', $installed->steps->pluck('blueprintVersion.blueprint_id'))->update(['catalogue_review_required' => false]);
         $this->artisan('intelliconops:workflow-demo', [
             'action' => 'install',
             '--provider' => 'mock',

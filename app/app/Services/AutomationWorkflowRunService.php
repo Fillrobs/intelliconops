@@ -46,6 +46,9 @@ class AutomationWorkflowRunService
         if (! $version->is_published || ! $version->workflow || $version->workflow->status !== 'published') {
             $this->fail('Only a published Automation Workflow version can be started.');
         }
+        if ($version->steps->contains(fn ($step) => ! $step->blueprintVersion?->isExecutionEligible())) {
+            $this->fail('A pinned Blueprint version requires independent catalogue approval before this workflow can start.');
+        }
         $this->validateTargetVm($virtualMachine, $user);
 
         $validated = $this->definitions->validateVersion($version);
@@ -180,6 +183,11 @@ class AutomationWorkflowRunService
     public function markProvisioningDispatched(AutomationRun $run): void
     {
         $this->provisioner->markProvisioningDispatched($run);
+    }
+
+    public function synchronizeTargetProvisioning(AutomationRun $run): AutomationRun
+    {
+        return $this->provisioner->synchronize($run);
     }
 
     private function validateTargetVm(VirtualMachine $virtualMachine, User $user): void
@@ -694,6 +702,9 @@ class AutomationWorkflowRunService
         if (! $job->requestSnapshot) {
             $this->fail('The Blueprint job has no immutable request snapshot.');
         }
+        if ($job->requestSnapshot->blueprint_version_id !== null && (int) ($job->request['automation_step_run_id'] ?? 0) !== (int) $stepRun->id) {
+            $this->fail('This governed Blueprint execution was requested by a different Workflow step.');
+        }
         $snapshottedInputs = $job->requestSnapshot->request_params['blueprint_inputs'] ?? null;
         if (! is_array($snapshottedInputs)
             || $this->canonicalize($snapshottedInputs) !== $this->canonicalize($stepRun->resolved_inputs)) {
@@ -702,6 +713,7 @@ class AutomationWorkflowRunService
 
         [$stepStatus, $runStatus] = match ($job->status) {
             JobStatus::PendingApproval => [AutomationStepRun::WAITING_APPROVAL, AutomationRun::WAITING_APPROVAL],
+            JobStatus::PendingRelease => [AutomationStepRun::WAITING_RELEASE, AutomationRun::WAITING_RELEASE],
             JobStatus::Running => [AutomationStepRun::RUNNING, AutomationRun::RUNNING],
             default => [AutomationStepRun::QUEUED, AutomationRun::RUNNING],
         };
@@ -717,7 +729,7 @@ class AutomationWorkflowRunService
                 'provisioning_job_id' => $job->id,
                 'request_snapshot_id' => $job->requestSnapshot->id,
                 'status' => $job->status->value,
-                'scheduled_at' => $job->status === JobStatus::PendingApproval
+                'scheduled_at' => in_array($job->status, [JobStatus::PendingApproval, JobStatus::PendingRelease], true)
                     ? null
                     : ($job->created_at ?? now()),
                 'started_at' => $job->started_at,
@@ -767,6 +779,7 @@ class AutomationWorkflowRunService
             JobStatus::Failed, JobStatus::Rejected => $this->recordFailure($stepRun, $job, AutomationStepRun::FAILED),
             JobStatus::Cancelled => $this->recordFailure($stepRun, $job, AutomationStepRun::CANCELLED),
             JobStatus::PendingApproval => $this->recordProgress($stepRun, AutomationStepRun::WAITING_APPROVAL, AutomationRun::WAITING_APPROVAL),
+            JobStatus::PendingRelease => $this->recordProgress($stepRun, AutomationStepRun::WAITING_RELEASE, AutomationRun::WAITING_RELEASE),
             JobStatus::Running => $this->recordProgress($stepRun, AutomationStepRun::RUNNING, AutomationRun::RUNNING),
             JobStatus::Queued => $this->recordProgress($stepRun, AutomationStepRun::QUEUED, AutomationRun::RUNNING),
         };
@@ -939,6 +952,9 @@ class AutomationWorkflowRunService
                 'completed_at' => $willRetry ? null : now(),
                 'error' => $willRetry ? null : $error,
             ]);
+            if (! $willRetry && $lockedStep->parent_step_run_id && app(BlueprintExecutionReleaseService::class)->governed($job)) {
+                DB::afterCommit(fn () => $this->cancelUnstartedGovernedSiblings($lockedStep, $error));
+            }
             $this->updateContext($run, $lockedStep, [
                 'status' => $nextStatus,
                 'verification_status' => 'failed',
@@ -963,6 +979,30 @@ class AutomationWorkflowRunService
 
             return $lockedStep->fresh(['run', 'versionStep', 'provisioningJob', 'attempts']);
         });
+    }
+
+    private function cancelUnstartedGovernedSiblings(AutomationStepRun $failed, string $reason): void
+    {
+        $siblings = AutomationStepRun::query()->where('parent_step_run_id', $failed->parent_step_run_id)
+            ->whereKeyNot($failed->id)->with('provisioningJob.requestSnapshot')->get();
+        foreach ($siblings as $sibling) {
+            $job = $sibling->provisioningJob;
+            if (! $job || ! app(BlueprintExecutionReleaseService::class)->governed($job)) {
+                continue;
+            }
+            DB::transaction(function () use ($sibling, $job, $reason) {
+                $locked = ProvisioningJob::query()->lockForUpdate()->findOrFail($job->id);
+                if (! in_array($locked->status, [JobStatus::PendingApproval, JobStatus::PendingRelease, JobStatus::Queued], true)) {
+                    return;
+                }
+                $message = 'Fan-out stopped before this target executed: '.$reason;
+                $locked->update(['status' => JobStatus::Cancelled, 'error' => $message, 'finished_at' => now()]);
+                $locked->events()->create(['phase' => 'cancelled', 'level' => 'warning', 'message' => $message, 'progress' => 100, 'created_at' => now()]);
+                $sibling->update(['status' => AutomationStepRun::CANCELLED, 'error' => $message, 'retryable' => false, 'completed_at' => now()]);
+                $this->updateAttempt($sibling, $locked, ['status' => JobStatus::Cancelled->value, 'retryable' => false, 'decision_reason' => $message, 'completed_at' => now()]);
+                Audit::record('automation_workflow.governed_sibling_cancelled', $sibling, null, ['job_id' => $locked->id]);
+            });
+        }
     }
 
     private function recordOutputFailure(
@@ -1021,6 +1061,7 @@ class AutomationWorkflowRunService
                 $attemptChanges = [
                     'status' => match ($stepStatus) {
                         AutomationStepRun::WAITING_APPROVAL => JobStatus::PendingApproval->value,
+                        AutomationStepRun::WAITING_RELEASE => JobStatus::PendingRelease->value,
                         AutomationStepRun::RUNNING => JobStatus::Running->value,
                         default => JobStatus::Queued->value,
                     },
@@ -1134,7 +1175,7 @@ class AutomationWorkflowRunService
                     continue;
                 }
                 $job = $step->provisioningJob()->lockForUpdate()->first();
-                if ($job && in_array($job->status, [JobStatus::Queued, JobStatus::Running, JobStatus::PendingApproval], true)) {
+                if ($job && in_array($job->status, [JobStatus::Queued, JobStatus::Running, JobStatus::PendingApproval, JobStatus::PendingRelease], true)) {
                     $job->update([
                         'status' => JobStatus::Cancelled,
                         'error' => $reason,
@@ -1172,6 +1213,33 @@ class AutomationWorkflowRunService
                     'error' => $reason,
                 ]);
             }
+            $targetJobIds = collect($lockedRun->context['provisioning']['jobs'] ?? [])
+                ->flatten()
+                ->map(fn ($id) => (int) $id)
+                ->filter()
+                ->all();
+            ProvisioningJob::query()
+                ->whereIn('id', $targetJobIds)
+                ->whereIn('status', [
+                    JobStatus::PendingApproval, JobStatus::PendingRelease, JobStatus::Queued, JobStatus::Running,
+                ])
+                ->lockForUpdate()
+                ->get()
+                ->each(function (ProvisioningJob $job) use ($reason, &$activeJobId) {
+                    $job->update([
+                        'status' => JobStatus::Cancelled,
+                        'error' => $reason,
+                        'finished_at' => now(),
+                    ]);
+                    $job->events()->create([
+                        'level' => 'warning',
+                        'phase' => 'cancelled',
+                        'message' => $reason,
+                        'progress' => 100,
+                        'created_at' => now(),
+                    ]);
+                    $activeJobId = $job->id;
+                });
             $lockedRun->update([
                 'status' => AutomationRun::CANCELLED,
                 'completed_at' => now(),
@@ -1331,6 +1399,7 @@ class AutomationWorkflowRunService
                 AutomationStepRun::QUEUED,
                 AutomationStepRun::RUNNING,
                 AutomationStepRun::WAITING_APPROVAL,
+                AutomationStepRun::WAITING_RELEASE,
                 AutomationStepRun::SUCCEEDED,
             ], true);
     }

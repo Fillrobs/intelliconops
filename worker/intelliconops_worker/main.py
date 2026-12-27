@@ -15,6 +15,7 @@ from pathlib import Path
 from azure.core.exceptions import AzureError
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from intelliconops_worker.ansible import (
     AutomationCancelledError,
@@ -89,11 +90,13 @@ from intelliconops_worker.ssh_console import (
     terminal_environment,
 )
 from intelliconops_worker.iac import CommandRunnerError, ModuleCatalog, ModuleCatalogError, OpenTofuExecutor
+from intelliconops_worker.iac.module_catalog import source_manifest
 from intelliconops_worker.iac.module_inputs import ModuleInputValidator
 from intelliconops_worker.providers.azure import AzureProvider
 from intelliconops_worker.providers.mock import MockProvider
 from intelliconops_worker.wireguard_config import normalize_client_config
 from intelliconops_worker import trace_context
+from intelliconops_worker.execution_grants import require_execution_grant, verify_grant, consume_grant
 
 logger = logging.getLogger("intelliconops_worker")
 
@@ -255,6 +258,18 @@ def get_iac_diagnostics() -> IacDiagnosticsResponse:
     return IacDiagnosticsResponse(**iac_diagnostics())
 
 
+@app.get("/v1/iac/module-source", dependencies=[Depends(require_token)])
+def get_iac_module_source(module_key: str, module_version: str) -> dict:
+    """Read only the supported, image-controlled Blueprint module source."""
+    if module_key not in {"aws/linux_vm", "azure/linux_vm", "gcp/linux_vm"} or module_version != "1.0.0":
+        raise HTTPException(status_code=404, detail="OpenTofu module source is not available.")
+    try:
+        files = ModuleCatalog().files(module_key, module_version)
+        return {"module_key": module_key, "module_version": module_version, **source_manifest(files)}
+    except (ModuleCatalogError, OSError, UnicodeError) as exception:
+        raise HTTPException(status_code=422, detail="Controlled OpenTofu module source cannot be read.") from exception
+
+
 @app.post(
     "/v1/iac/validate",
     response_model=IacValidationResponse,
@@ -263,7 +278,7 @@ def get_iac_diagnostics() -> IacDiagnosticsResponse:
 def validate_iac(request: IacValidationRequest) -> IacValidationResponse:
     """Validate one image-controlled module; request-supplied HCL is never accepted."""
     try:
-        files = ModuleCatalog().files(request.module_key, request.module_version)
+        files = ModuleCatalog().files(request.module_key, request.module_version, request.module_source_checksum)
         variables = ModuleInputValidator().validate(
             request.module_key, request.module_version, request.inputs, request.provider,
             request.credentials.subscription_id or request.credentials.gcp_project_id,
@@ -303,12 +318,13 @@ def validate_iac(request: IacValidationRequest) -> IacValidationResponse:
 @app.post(
     "/v1/iac/plan",
     response_model=IacPlanResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
+@app.post("/governed/v1/iac/plan", response_model=IacPlanResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def plan_iac(request: IacPlanRequest) -> IacPlanResponse:
     """Generate and parse an encrypted saved plan from a controlled module."""
     try:
-        files = ModuleCatalog().files(request.module_key, request.module_version)
+        files = ModuleCatalog().files(request.module_key, request.module_version, request.module_source_checksum)
         variables = ModuleInputValidator().validate(
             request.module_key, request.module_version, request.inputs, request.provider,
             request.credentials.subscription_id or request.credentials.gcp_project_id,
@@ -351,7 +367,7 @@ def plan_iac(request: IacPlanRequest) -> IacPlanResponse:
 def drift_iac(request: IacDriftRequest) -> IacDriftResponse:
     """Refresh and parse a controlled plan without producing an apply artifact."""
     try:
-        files = ModuleCatalog().files(request.module_key, request.module_version)
+        files = ModuleCatalog().files(request.module_key, request.module_version, request.module_source_checksum)
         variables = ModuleInputValidator().validate(
             request.module_key, request.module_version, request.inputs, request.provider,
             request.credentials.subscription_id or request.credentials.gcp_project_id,
@@ -398,12 +414,13 @@ def drift_iac(request: IacDriftRequest) -> IacDriftResponse:
 @app.post(
     "/v1/iac/destroy-plan",
     response_model=IacDestroyPlanResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
+@app.post("/governed/v1/iac/destroy-plan", response_model=IacDestroyPlanResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def destroy_plan_iac(request: IacDestroyPlanRequest) -> IacDestroyPlanResponse:
     """Generate an encrypted destroy-only plan from a controlled module."""
     try:
-        files = ModuleCatalog().files(request.module_key, request.module_version)
+        files = ModuleCatalog().files(request.module_key, request.module_version, request.module_source_checksum)
         variables = ModuleInputValidator().validate(
             request.module_key, request.module_version, request.inputs, request.provider,
             request.credentials.subscription_id or request.credentials.gcp_project_id,
@@ -433,12 +450,13 @@ def destroy_plan_iac(request: IacDestroyPlanRequest) -> IacDestroyPlanResponse:
 @app.post(
     "/v1/iac/apply",
     response_model=IacApplyResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
+@app.post("/governed/v1/iac/apply", response_model=IacApplyResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def apply_iac(request: IacApplyRequest) -> IacApplyResponse:
     """Apply exactly one encrypted, hash-verified saved OpenTofu plan."""
     try:
-        files = ModuleCatalog().files(request.module_key, request.module_version)
+        files = ModuleCatalog().files(request.module_key, request.module_version, request.module_source_checksum)
         variables = ModuleInputValidator().validate(
             request.module_key, request.module_version, request.inputs, request.provider,
             request.credentials.subscription_id or request.credentials.gcp_project_id,
@@ -481,8 +499,9 @@ def apply_iac(request: IacApplyRequest) -> IacApplyResponse:
 @app.post(
     "/v1/iac/destroy",
     response_model=IacApplyResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
+@app.post("/governed/v1/iac/destroy", response_model=IacApplyResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def destroy_iac(request: IacDestroyApplyRequest) -> IacApplyResponse:
     """Apply exactly one encrypted, hash-verified saved destroy plan."""
     return apply_iac(request)
@@ -510,8 +529,9 @@ def validate_automation(request: AutomationValidationRequest) -> AutomationValid
 @app.post(
     "/v1/automation/execute",
     response_model=AutomationRunResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
+@app.post("/governed/v1/automation/execute", response_model=AutomationRunResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def execute_automation(request: AutomationRunRequest) -> AutomationRunResponse:
     if request.provider == "mock":
         artifacts = []
@@ -655,7 +675,7 @@ def ssh_key_status() -> AutomationSshKeyStatus:
 @app.post(
     "/v1/automation/ssh-key",
     response_model=AutomationSshKeyStatus,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def provision_ssh_key() -> AutomationSshKeyStatus:
     try:
@@ -663,7 +683,7 @@ def provision_ssh_key() -> AutomationSshKeyStatus:
     except (OSError, subprocess.SubprocessError, ValueError) as exception:
         raise HTTPException(status_code=422, detail=str(exception)) from exception
 
-@app.post("/v1/automation/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+@app.post("/v1/automation/jobs/{job_id}/cancel", dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def cancel_automation(job_id: int) -> dict[str, bool]:
     with _automation_cancel_lock:
         event = _automation_cancel_events.get(job_id)
@@ -680,7 +700,8 @@ def provider_failure(
     return HTTPException(status_code=502, detail=provider_error(exception, provider, resources))
 
 
-@app.post("/v1/jobs/execute", response_model=JobResponse, dependencies=[Depends(require_token)])
+@app.post("/v1/jobs/execute", response_model=JobResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
+@app.post("/governed/v1/jobs/execute", response_model=JobResponse, dependencies=[Depends(require_token), Depends(require_execution_grant)])
 def execute(job: JobRequest) -> JobResponse:
     # Idempotency: if the caller supplies a key and we have a cached result,
     # return it immediately without re-executing the provider operation.
@@ -727,7 +748,7 @@ def execute(job: JobRequest) -> JobResponse:
 @app.post(
     "/v1/vms/run-command",
     response_model=RemoteCommandResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def run_command(request: RemoteCommandRequest) -> RemoteCommandResponse:
     try:
@@ -857,7 +878,7 @@ def detect_orphans(request: OrphanDetectRequest) -> OrphanDetectResponse:
 @app.post(
     "/v1/capabilities/cleanup-orphan",
     response_model=OrphanCleanupResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def cleanup_orphan(request: OrphanCleanupRequest) -> OrphanCleanupResponse:
     try:
@@ -1196,7 +1217,7 @@ def cost_export(request: CostExportRequest) -> CostExportResponse:
 @app.post(
     "/v1/cli/execute",
     response_model=CliExecuteResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def execute_cli(request: CliExecuteRequest) -> CliExecuteResponse:
     """Execute a CLI command for the given cloud provider.
@@ -1459,7 +1480,7 @@ def execute_cli(request: CliExecuteRequest) -> CliExecuteResponse:
 @app.post(
     "/v1/wireguard/up",
     response_model=WireGuardResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def wireguard_up(request: WireGuardUpRequest) -> WireGuardResponse:
     """Apply a WireGuard client config inside the worker and bring the tunnel up.
@@ -1524,7 +1545,7 @@ def wireguard_status() -> WireGuardResponse:
 @app.post(
     "/v1/wireguard/down",
     response_model=WireGuardResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def wireguard_down(
     interface: str = Query(default="wg0", pattern=r"^[a-zA-Z0-9_-]{1,15}$"),
@@ -1792,7 +1813,7 @@ def _apply_gcp_nat_route(enabled: bool, config: dict) -> tuple[bool, str]:
 @app.post(
     "/v1/connectivity/workload-nat",
     response_model=WorkloadNatResponse,
-    dependencies=[Depends(require_token)],
+    dependencies=[Depends(require_token), Depends(require_execution_grant)],
 )
 def workload_nat_toggle(request: WorkloadNatRequest) -> WorkloadNatResponse:
     """Enable or disable outbound internet access for workload VMs by
@@ -1959,6 +1980,25 @@ async def console_ws(
     cols: int = DEFAULT_COLS,
 ):
     await websocket.accept()
+    key = os.getenv("INTELLICONOPS_GOVERNANCE_SIGNING_KEY", "")
+    if len(key) < 32 or hmac.compare_digest(key, os.getenv("INTELLICONOPS_WORKER_TOKEN", "")):
+        await websocket.close(code=4403, reason="Console grant signing is unavailable")
+        return
+    try:
+        auth = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        token = auth["grant"] if isinstance(auth, dict) and auth.get("type") == "auth" else None
+        if not isinstance(token, str):
+            raise ValueError("Console grant is required")
+        claims = verify_grant(
+            token,
+            key,
+            "/v1/console/ws",
+            f"{host}\n{provider}".encode(),
+        )
+        await run_in_threadpool(consume_grant, token, claims["jti"])
+    except Exception:
+        await websocket.close(code=4403, reason="Invalid, expired or reused console grant")
+        return
 
     ssh_user = "ubuntu" if provider == "aws" else SSH_USER
     ssh_key = "/workspace/aws/intelliconops-key.pem" if provider == "aws" else SSH_KEY_PATH

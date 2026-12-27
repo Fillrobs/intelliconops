@@ -13,30 +13,32 @@
         </div>
     </div>
     <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-outline-primary" data-bs-toggle="modal" data-bs-target="#blueprintStudioHelp" data-studio-help-tab="studioHelpLifecycleTab"><i class="bi bi-question-circle me-1"></i>Studio help</button>
         @if($blueprint->status === 'published' && $eligibleCatalogueGroups->isNotEmpty())
         <a href="{{ route('virtual-machines.create.by-provider', ['provider' => $blueprint->provider, 'blueprint' => $blueprint->name, 'group' => $eligibleCatalogueGroups->first()->id]) }}" class="btn btn-primary"><i class="bi bi-plus-lg me-1"></i>Request from blueprint</a>
+        @elseif($blueprint->status === 'published' && ! $blueprint->isRequestable())
+        <a href="{{ route('blueprints.adoption.index') }}" class="btn btn-outline-warning"><i class="bi bi-clipboard-check me-1"></i>Independent approval required</a>
         @elseif($blueprint->status === 'published')
         <a href="{{ $canPublish ? route('catalogue.admin') : route('catalogue.index') }}" class="btn btn-outline-secondary"><i class="bi bi-lock me-1"></i>Assign catalogue access</a>
         @endif
-        @if($blueprint->status !== 'draft' && $canManage)
-        <form method="post" action="{{ route('blueprints.draft', $blueprint) }}" class="d-flex gap-2">@csrf
-            <input name="version" class="form-control" placeholder="Next version, e.g. 1.1.0" required>
-            <button class="btn btn-primary text-nowrap"><i class="bi bi-pencil me-1"></i>Create editable draft</button>
-        </form>
+        @if($canManage)
+        <button type="button" class="btn btn-outline-primary text-nowrap" data-bs-toggle="modal" data-bs-target="#confirmVersionMigration">
+            <i class="bi bi-arrow-up-right-square me-1"></i>Migrate to v{{ $blueprint->nextMigrationVersion() }}
+        </button>
         @endif
-        @if($blueprint->status === 'draft' && $canManage)
+        @if($blueprint->status === 'draft' && $canValidate)
         <form method="post" action="{{ route('blueprints.studio.validate', $blueprint) }}">@csrf
             <button class="btn btn-outline-success" data-processing-label="Validating…"><i class="bi bi-check2-circle me-1"></i>Validate saved revision</button>
         </form>
         @endif
-        @if($blueprint->status === 'draft' && $canPublish)
+        @if($blueprint->status === 'draft' && $canSubmit)
             @if($blueprint->validation_status === 'passed')
             <button type="button" class="btn btn-success" data-publish-trigger data-bs-toggle="modal" data-bs-target="#publishBlueprintModal">
-                <i class="bi bi-cloud-arrow-up me-1"></i>Publish v{{ $blueprint->version }}
+                <i class="bi bi-send me-1"></i>Submit for review
             </button>
             @else
-            <button type="button" class="btn btn-outline-secondary" disabled title="Save and validate the current revision before publishing">
-                <i class="bi bi-lock me-1"></i>Publish after validation
+            <button type="button" class="btn btn-outline-secondary" disabled title="Save and validate the current revision before review">
+                <i class="bi bi-lock me-1"></i>Submit after validation
             </button>
             @endif
         @endif
@@ -45,8 +47,15 @@
 
 <div class="alert alert-info d-flex gap-2 align-items-start">
     <i class="bi bi-shield-lock-fill mt-1"></i>
-    <div><strong>Blueprint source contains references, never resolved secrets.</strong> Published versions and executed job snapshots are immutable. Changes must be saved to a draft, validated and explicitly published.</div>
+    <div><strong>Blueprint source contains references, never resolved secrets.</strong> Published versions and executed job snapshots are immutable. Changes must be saved to a draft, validated and independently reviewed.</div>
 </div>
+
+@if($latestReview && (auth()->user()->hasPermission('blueprints.review') || $latestReview->submitted_by === auth()->id()))
+<div class="alert alert-{{ $pendingReview ? 'warning' : 'secondary' }} d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <span>Change review v{{ $latestReview->version }} · {{ ucfirst($latestReview->status) }} @if($pendingReview) · Editing is locked while review is pending. @endif</span>
+    <a href="{{ route('blueprints.reviews.show', $latestReview) }}" class="btn btn-outline-primary btn-sm">View change review</a>
+</div>
+@endif
 
 @if($blueprint->status === 'draft' && $canManage)
 <div class="card panel-card mb-3">
@@ -72,6 +81,7 @@
     <li class="nav-item"><button class="nav-link active" data-bs-toggle="tab" data-bs-target="#studio-overview" type="button">Overview</button></li>
     @if($blueprint->origin_context)<li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-origin" type="button">Origin</button></li>@endif
     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-request" type="button">Contracts</button></li>
+    <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-opentofu" type="button">OpenTofu</button></li>
     <li class="nav-item"><button class="nav-link" id="studio_ansible_tab" data-bs-toggle="tab" data-bs-target="#studio-ansible" type="button">Ansible</button></li>
     <li class="nav-item"><button class="nav-link" id="studio_workflow_tab" data-bs-toggle="tab" data-bs-target="#studio-workflow" type="button">Provisioning workflow <span class="badge bg-warning text-dark d-none" id="studio_workflow_unsaved">Unsaved AI change</span></button></li>
     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-maintenance" type="button">Maintenance actions</button></li>
@@ -80,6 +90,62 @@
     @if($canInspectAiRequests)<li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-ai-provenance" type="button">AI provenance <span class="badge bg-secondary">{{ $aiGenerations->count() }}</span></button></li>@endif
     <li class="nav-item"><button class="nav-link" data-bs-toggle="tab" data-bs-target="#studio-source" type="button">Complete source <span class="badge bg-warning text-dark d-none" id="studio_source_unsaved">Unsaved</span></button></li>
 </ul>
+
+@if($latestValidation?->status === 'failed' && (int) $latestValidation->blueprint_revision === (int) $blueprint->revision)
+    @php($failedChecks = collect($latestValidation->checks ?? [])->filter(fn ($check) => ($check['status'] ?? null) !== 'pass')->values())
+    <div class="alert alert-danger mt-3" id="studio-validation-summary" role="alert">
+        <div class="fw-semibold"><i class="bi bi-exclamation-octagon-fill me-1"></i>Validation failed for revision {{ $blueprint->revision }}</div>
+        @if($latestValidation->error_message)
+            <div class="mt-1">{{ $latestValidation->error_message }}</div>
+        @endif
+        @if($failedChecks->isNotEmpty())
+            <ul class="mb-2 mt-2">
+                @foreach($failedChecks as $check)
+                    <li><strong>{{ $check['name'] ?? $check['key'] }}</strong>@if(!empty($check['message'])): {{ $check['message'] }}@endif</li>
+                @endforeach
+            </ul>
+        @endif
+        <a class="btn btn-sm btn-outline-danger" href="#studio-validation" data-show-studio-tab="#studio-validation">Open validation details</a>
+        @if($canManage)
+            <button type="button" class="btn btn-sm btn-danger ms-2" data-bs-toggle="modal" data-bs-target="#confirmVersionMigration">
+                Confirm version migration to v{{ $blueprint->nextMigrationVersion() }}
+            </button>
+        @endif
+    </div>
+@endif
+
+@if($canManage)
+<div class="modal fade" id="confirmVersionMigration" tabindex="-1" aria-labelledby="confirmVersionMigrationLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <form method="post" action="{{ route('blueprints.draft', $blueprint) }}">
+                @csrf
+                <input type="hidden" name="expected_version" value="{{ $blueprint->version }}">
+                <div class="modal-header">
+                    <h2 class="modal-title fs-5" id="confirmVersionMigrationLabel">Confirm Blueprint version migration</h2>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p>Move the current {{ $blueprint->status === 'draft' ? 'draft content' : 'published source' }} from <strong>v{{ $blueprint->version }}</strong> to <strong>v{{ $blueprint->nextMigrationVersion() }}</strong>.</p>
+                    <ul class="small text-secondary">
+                        <li>Existing published versions remain immutable.</li>
+                        <li>The current draft changes are retained under the new version.</li>
+                        <li>Validation is reset and the module source must be pinned again before review.</li>
+                    </ul>
+                    <label class="form-check">
+                        <input class="form-check-input" type="checkbox" name="confirm_version_migration" value="1" required>
+                        <span class="form-check-label">I confirm this version migration and understand that the new draft requires fresh validation and independent review.</span>
+                    </label>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button class="btn btn-primary">Migrate to v{{ $blueprint->nextMigrationVersion() }}</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+@endif
 
 @if($blueprint->status === 'draft' && $canManage)
 <form method="post" action="{{ route('blueprints.studio.update', $blueprint) }}" id="studio_form" data-no-processing="true">@csrf @method('PUT')
@@ -120,6 +186,13 @@
         <p class="text-secondary small">The canonical workflow JSON includes extracted embedded Ansible under each Ansible step's <code>config.playbook</code>.</p>
         <textarea id="studio_workflow" name="workflow_definition" class="form-control font-monospace" rows="34" spellcheck="false" @readonly($blueprint->status !== 'draft' || !$canManage)>{{ old('workflow_definition', $workflowJson) }}</textarea>
     </section>
+    <section class="tab-pane fade" id="studio-opentofu">
+        <div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-2">
+            <p class="text-secondary small mb-0 flex-grow-1" style="flex-basis: 24rem">Configure how this Blueprint supplies inputs to a versioned OpenTofu module. @if($blueprint->status === 'draft' && $canManage) Changes here update the Provisioning workflow JSON. Save the draft, validate it and submit it for review. @else Create an editable draft or withdraw a pending review before changing these settings. @endif A deployment-specific saved plan is reviewed separately.</p>
+            <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#blueprintStudioHelp" data-studio-help-tab="studioHelpOpenTofuTab"><i class="bi bi-question-circle me-1"></i>Explain these fields</button>
+        </div>
+        <div id="studio_opentofu_projection" aria-live="polite" data-server-projection='@json($openTofuProjection)'></div>
+    </section>
     <section class="tab-pane fade" id="studio-ansible">
         <p class="text-secondary small">Each editor is synchronized with the matching Ansible step in the canonical Provisioning Workflow. Controlled artifact outputs remain in the step's <code>config.artifact_requests</code>.</p>
         <div id="studio_ansible_editors" data-editable="{{ $blueprint->status === 'draft' && $canManage ? '1' : '0' }}"></div>
@@ -148,7 +221,7 @@
     </section>
     @endif
     <section class="tab-pane fade" id="studio-source">
-        <div class="alert alert-warning d-none" id="studio_source_notice">This preview includes the unsaved AI proposal. Save the draft to make it the current Blueprint source.</div>
+        <div class="alert alert-warning d-none" id="studio_source_notice">This preview includes unsaved changes. Save the draft to make them the current Blueprint source.</div>
         <pre class="bg-dark text-light rounded p-3 mb-0" style="max-height:70vh;overflow:auto"><code id="studio_complete_source">{{ $sourceJson }}</code></pre>
     </section>
 </div>
@@ -161,49 +234,68 @@
 </form>
 @endif
 
-@if($blueprint->status === 'draft' && $canPublish)
+@if($blueprint->status === 'draft' && $canSubmit)
 <div class="card panel-card border-success" id="studio-publish">
-    <div class="card-header"><h2 class="h5 mb-0">Publish immutable version</h2></div>
+    <div class="card-header"><h2 class="h5 mb-0">Submit Blueprint change for review</h2></div>
     <div class="card-body">
         @if($blueprint->validation_status === 'passed')
         <div class="d-flex flex-wrap justify-content-between align-items-center gap-3">
-            <div><p class="mb-1">The saved revision has passed validation and is ready to become an immutable version.</p><p class="small text-secondary mb-0">Publishing requires a changelog and does not include unsaved editor changes.</p></div>
-            <button type="button" class="btn btn-success" data-publish-trigger data-bs-toggle="modal" data-bs-target="#publishBlueprintModal"><i class="bi bi-cloud-arrow-up me-1"></i>Publish v{{ $blueprint->version }}</button>
+            <div><p class="mb-1">The saved revision has passed validation and is ready for independent review.</p><p class="small text-secondary mb-0">An authorised independent reviewer can approve or decline the exact saved revision.</p></div>
+            <button type="button" class="btn btn-success" data-publish-trigger data-bs-toggle="modal" data-bs-target="#publishBlueprintModal"><i class="bi bi-send me-1"></i>Submit for review</button>
         </div>
         @else
-        <p class="text-secondary mb-0"><i class="bi bi-lock me-1"></i>Save and pass validation for the current revision before publishing.</p>
+        <p class="text-secondary mb-0"><i class="bi bi-lock me-1"></i>Save and pass validation for the current revision before submission.</p>
         @endif
     </div>
 </div>
 @endif
 
-@if($blueprint->status === 'draft' && $canPublish && $blueprint->validation_status === 'passed')
+@if($blueprint->status === 'draft' && $canSubmit && $blueprint->validation_status === 'passed')
 <div class="modal fade" id="publishBlueprintModal" tabindex="-1" aria-labelledby="publishBlueprintModalLabel" aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-content">
-            <form method="post" action="{{ route('blueprints.publish', $blueprint) }}">
+            <form method="post" action="{{ route('blueprints.reviews.store', $blueprint) }}">
                 @csrf
+                <input type="hidden" name="revision" value="{{ $blueprint->revision }}">
+                <input type="hidden" name="bundle_checksum" value="{{ $sourceChecksum }}">
                 <div class="modal-header">
-                    <h2 class="modal-title fs-5" id="publishBlueprintModalLabel">Publish {{ $blueprint->label }} v{{ $blueprint->version }}</h2>
+                    <h2 class="modal-title fs-5" id="publishBlueprintModalLabel">Submit {{ $blueprint->label }} v{{ $blueprint->version }}</h2>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body">
-                    <p class="small text-secondary">This publishes saved revision {{ $blueprint->revision }} as an immutable Blueprint version. Running jobs and earlier versions are unchanged.</p>
-                    <label for="publish_changelog" class="form-label">Changelog</label>
-                    <textarea id="publish_changelog" name="changelog" class="form-control" rows="3" required maxlength="2000" placeholder="Describe the reviewed change"></textarea>
+                    <p class="small text-secondary">Saved revision {{ $blueprint->revision }} will be frozen for review.</p>
+                    <label for="publish_changelog" class="form-label">Comment (optional)</label>
+                    <textarea id="publish_changelog" name="comment" class="form-control" rows="3" maxlength="2000" placeholder="Describe the proposed change"></textarea>
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
-                    <button type="submit" class="btn btn-success" data-processing-label="Publishing…"><i class="bi bi-cloud-arrow-up me-1"></i>Publish v{{ $blueprint->version }}</button>
+                    <button type="submit" class="btn btn-success" data-processing-label="Submitting…"><i class="bi bi-send me-1"></i>Submit for review</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 @endif
+@include('blueprints._studio-help-modal')
 @endsection
 
 @push('scripts')
+@include('blueprints._module-source-script')
+<script>
+document.getElementById('blueprintStudioHelp')?.addEventListener('show.bs.modal', event => {
+    const tab = document.getElementById(event.relatedTarget?.dataset.studioHelpTab || 'studioHelpLifecycleTab');
+    if (tab) bootstrap.Tab.getOrCreateInstance(tab).show();
+});
+const showStudioTab = selector => {
+    const pane = document.querySelector(selector);
+    const trigger = document.querySelector(`#studioTabs [data-bs-target="${selector}"]`);
+    if (pane && trigger) bootstrap.Tab.getOrCreateInstance(trigger).show();
+};
+if (window.location.hash) showStudioTab(window.location.hash);
+document.querySelectorAll('[data-show-studio-tab]').forEach(link => {
+    link.addEventListener('click', () => showStudioTab(link.dataset.showStudioTab));
+});
+</script>
 <script>
 (() => {
     const workflowEditor = document.getElementById('studio_workflow');
@@ -215,6 +307,235 @@
         try { return JSON.parse(workflowEditor.value); }
         catch (_) { return null; }
     };
+    const opentofuContainer = document.getElementById('studio_opentofu_projection');
+    const modules = @json($iacModules);
+    const moduleSourceUrl = @json(route('blueprints.studio.module-source', $blueprint));
+    const savedWorkflow = @json($source['spec']['workflow_definition'] ?? ['version' => 1, 'steps' => []]);
+    const saveButton = document.getElementById('studio_save');
+    const invalidInputs = new Set();
+    let writingOpenTofu = false;
+    const element = (tag, className, text) => {
+        const node = document.createElement(tag);
+        node.className = className;
+        node.textContent = text;
+        return node;
+    };
+    const sensitiveKey = /password|passwd|token|secret|private.?key|credential|access.?key/i;
+    const containsSensitive = value => value && typeof value === 'object' && Object.entries(value).some(([key, item]) => sensitiveKey.test(key) || containsSensitive(item));
+    const setInputValidity = (field, message) => {
+        field.setCustomValidity(message);
+        if (message) invalidInputs.add(field);
+        else invalidInputs.delete(field);
+        if (saveButton) saveButton.disabled = invalidInputs.size > 0;
+    };
+    const updateOpenTofuStep = (index, mutate) => {
+        const workflow = readWorkflow();
+        const step = workflow?.steps?.[index];
+        if (step?.type !== 'opentofu') return;
+        mutate(step);
+        writingOpenTofu = true;
+        workflowEditor.value = JSON.stringify(workflow, null, 2);
+        workflowEditor.dispatchEvent(new Event('input', {bubbles: true}));
+        writingOpenTofu = false;
+    };
+    const bindingLabel = value => {
+        if (value === undefined) return 'Module default, if available';
+        if (typeof value === 'string') {
+            const request = value.match(/^\{\{\s*(?:inputs|blueprint)\.([\w.]+)\s*\}\}$/);
+            if (request) return `Blueprint request input: ${request[1]}`;
+            if (/^\{\{\s*platform\.cloud_account\./.test(value)) return 'Selected cloud account';
+            if (value.includes('{' + '{')) return 'Runtime expression';
+        }
+        return 'Constant supplied to the module';
+    };
+    const renderOpenTofu = () => {
+        if (!opentofuContainer) return;
+        if (writingOpenTofu) {
+            opentofuContainer.querySelector('[data-opentofu-unsaved]')?.classList.remove('d-none');
+            return;
+        }
+        invalidInputs.clear();
+        if (saveButton) saveButton.disabled = false;
+        opentofuContainer.replaceChildren();
+        const definition = readWorkflow();
+        if (!definition || !Array.isArray(definition.steps) || !definition.steps.every(step => step && typeof step === 'object' && !Array.isArray(step))) {
+            opentofuContainer.append(element('div', 'alert alert-warning', 'Correct the Provisioning workflow JSON to inspect its OpenTofu steps.'));
+            return;
+        }
+        const unsaved = element('div', `alert alert-warning${JSON.stringify(definition) === JSON.stringify(savedWorkflow) ? ' d-none' : ''}`, 'Unsaved workflow changes — save and validate before review.');
+        unsaved.dataset.opentofuUnsaved = '';
+        opentofuContainer.append(unsaved);
+        const sequence = element('div', 'd-flex flex-wrap gap-2 mb-3', '');
+        definition.steps.forEach((step, index) => {
+            sequence.append(element('span', `badge ${step.type === 'opentofu' ? 'bg-primary' : 'bg-secondary'} text-wrap`, `${index + 1}. ${step.name || step.key} (${step.type})`));
+        });
+        opentofuContainer.append(sequence);
+        const tofuSteps = definition.steps.filter(step => step.type === 'opentofu');
+        if (!tofuSteps.length) {
+            opentofuContainer.append(element('div', 'alert alert-secondary', 'This workflow has no OpenTofu step.'));
+            return;
+        }
+        tofuSteps.forEach(step => {
+            const index = definition.steps.indexOf(step);
+            const config = step.config || {};
+            const module = modules.find(item => item.module_key === config.module_key && item.module_version === config.module_version);
+            const card = element('div', 'border rounded p-3 mb-3', '');
+            card.append(element('div', 'small text-secondary mb-1', `Workflow step ${index + 1} · key: ${step.key || 'Missing key'}`));
+            card.append(element('h3', 'h6', step.name || step.key));
+            card.append(element('div', 'small text-secondary', 'Controlled module reference (module catalogue)'));
+            card.append(element('div', 'fw-semibold', `${config.module_key || 'Unresolved module'} · v${config.module_version || '?'}`));
+            if (module) {
+                card.append(element('p', 'text-secondary small mb-2', `${module.description} Provider: ${module.provider.toUpperCase()} · Catalogue risk: ${module.risk}`));
+                card.append(element('div', 'small font-monospace text-secondary text-break mb-2', `Module source directory: automation/opentofu/modules/${module.module_key}/${module.module_version}/`));
+                const pinned = element('div', 'small text-break mb-2', config.module_source_checksum ? `Pinned source SHA-256: ${config.module_source_checksum}` : 'Module source has not been pinned.');
+                const browser = element('details', 'border rounded p-2 mb-3', '');
+                const summary = element('summary', 'text-primary fw-semibold small', 'Inspect OpenTofu source files');
+                const status = element('div', 'small mt-2', '');
+                const sourceContent = element('div', 'mt-2', '');
+                browser.append(summary, status, sourceContent);
+                browser.addEventListener('toggle', async () => {
+                    if (!browser.open || browser.dataset.loaded === 'true') return;
+                    browser.dataset.loaded = 'true';
+                    try {
+                        const url = new URL(moduleSourceUrl, window.location.href);
+                        url.searchParams.set('module_key', module.module_key);
+                        url.searchParams.set('module_version', module.module_version);
+                        const manifest = await window.loadBlueprintModuleSource(url, sourceContent);
+                        if (config.module_source_checksum === manifest.checksum) {
+                            status.textContent = 'The worker source matches the pinned digest.';
+                            status.className = 'small text-success mt-2';
+                        } else if (editable) {
+                            status.textContent = config.module_source_checksum ? 'The current worker source differs from the pinned digest. Inspect the new bytes before pinning them.' : 'These are the current controlled module bytes. Inspect and pin them before saving and validating the draft.';
+                            status.className = 'small text-warning mt-2';
+                            const pin = element('button', 'btn btn-sm btn-outline-primary mb-2', 'Pin this module source');
+                            pin.type = 'button';
+                            pin.addEventListener('click', () => {
+                                if (!card.isConnected) return;
+                                updateOpenTofuStep(index, target => {
+                                    target.config.module_source_checksum = manifest.checksum;
+                                });
+                                config.module_source_checksum = manifest.checksum;
+                                pinned.textContent = `Pinned source SHA-256: ${manifest.checksum}`;
+                                status.textContent = 'Pinned in the unsaved draft. Save and validate before submitting for review.';
+                                pin.disabled = true;
+                            });
+                            sourceContent.append(pin);
+                        }
+                    } catch (error) {
+                        sourceContent.textContent = error.message;
+                        browser.dataset.loaded = 'false';
+                    }
+                });
+                card.append(pinned, browser);
+            } else {
+                card.append(element('p', 'text-danger small', 'Module version unavailable in the controlled catalogue.'));
+            }
+            card.append(element('p', 'small text-secondary mb-2', 'Bindings use Blueprint request inputs, cloud-account references or fixed values. Internal notes are saved with the reviewed source and are not sent as OpenTofu inputs. Do not include secrets.'));
+            const table = element('table', 'table table-sm align-middle', '');
+            const header = table.createTHead().insertRow();
+            ['Module input', 'Binding / value', 'Contract', 'Internal notes'].forEach(label => header.append(element('th', '', label)));
+            const body = table.createTBody();
+            const inputs = config.inputs && typeof config.inputs === 'object' && !Array.isArray(config.inputs) ? config.inputs : {};
+            const notes = step.input_notes && typeof step.input_notes === 'object' && !Array.isArray(step.input_notes) ? step.input_notes : {};
+            const names = new Set([...Object.keys(inputs), ...(module?.inputs || []).map(input => input.name)]);
+            names.forEach(name => {
+                const row = body.insertRow();
+                const contract = module?.inputs.find(input => input.name === name);
+                const value = inputs[name];
+                const sensitive = sensitiveKey.test(name) || containsSensitive(value);
+                const locked = contract?.binding !== undefined || Object.hasOwn(module?.standards?.input_bindings || {}, name);
+                row.append(element('td', '', name));
+                const valueCell = element('td', 'small text-break', '');
+                const sourceLabel = element('div', 'text-secondary small mt-1', sensitive ? 'Sensitive value' : locked ? 'Catalogue-controlled binding' : bindingLabel(value));
+                if (editable && contract && !locked && !sensitive) {
+                    const mode = element('select', 'form-select form-select-sm mb-1', '');
+                    mode.setAttribute('aria-label', `${name} value type`);
+                    [['text', 'Text / binding'], ['json', 'JSON value'], ['omit', 'Not supplied']].forEach(([key, label]) => {
+                        const option = element('option', '', label);
+                        option.value = key;
+                        mode.append(option);
+                    });
+                    mode.value = value === undefined ? 'omit' : typeof value === 'string' ? 'text' : 'json';
+                    const field = element('textarea', 'form-control form-control-sm font-monospace', '');
+                    field.rows = 2;
+                    field.spellcheck = false;
+                    field.setAttribute('aria-label', `${name} binding or value`);
+                    field.value = value === undefined ? '' : typeof value === 'string' ? value : JSON.stringify(value);
+                    field.disabled = mode.value === 'omit';
+                    const feedback = element('div', 'small text-danger', '');
+                    const writeValue = () => {
+                        let next;
+                        if (mode.value === 'text') next = field.value;
+                        if (mode.value === 'json') {
+                            try { next = JSON.parse(field.value); }
+                            catch (_) {
+                                feedback.textContent = 'Enter valid JSON, such as false, 32 or an object.';
+                                setInputValidity(field, feedback.textContent);
+                                return;
+                            }
+                        }
+                        feedback.textContent = '';
+                        setInputValidity(field, '');
+                        updateOpenTofuStep(index, target => {
+                            if (!target.config.inputs || Array.isArray(target.config.inputs) || typeof target.config.inputs !== 'object') target.config.inputs = {};
+                            if (mode.value === 'omit') delete target.config.inputs[name];
+                            else target.config.inputs[name] = next;
+                        });
+                        sourceLabel.textContent = bindingLabel(next);
+                    };
+                    mode.addEventListener('change', () => {
+                        field.disabled = mode.value === 'omit';
+                        if (mode.value === 'json' && field.value === '') field.value = 'null';
+                        writeValue();
+                    });
+                    field.addEventListener('input', writeValue);
+                    valueCell.append(mode, field, feedback);
+                } else {
+                    valueCell.append(element('div', 'font-monospace', sensitive ? '[REDACTED]' : value === undefined ? 'Not supplied' : typeof value === 'string' ? value : JSON.stringify(value)));
+                }
+                valueCell.append(sourceLabel);
+                row.append(valueCell);
+                row.append(element('td', 'small text-secondary', contract ? `${contract.required ? 'Required' : 'Optional'} · ${contract.description}` : 'Unknown input'));
+                const noteCell = element('td', 'small', '');
+                if (editable && contract) {
+                    const note = element('textarea', 'form-control form-control-sm', '');
+                    note.rows = 2;
+                    note.maxLength = 1000;
+                    note.placeholder = 'Reason or internal guidance';
+                    note.setAttribute('aria-label', `${name} internal notes`);
+                    note.value = notes[name] || '';
+                    note.addEventListener('input', () => updateOpenTofuStep(index, target => {
+                        if (!target.input_notes || Array.isArray(target.input_notes) || typeof target.input_notes !== 'object') target.input_notes = {};
+                        if (note.value.trim()) target.input_notes[name] = note.value;
+                        else delete target.input_notes[name];
+                        if (!Object.keys(target.input_notes).length) delete target.input_notes;
+                    }));
+                    noteCell.append(note);
+                } else {
+                    noteCell.append(element('div', 'text-break', notes[name] || '—'));
+                }
+                row.append(noteCell);
+            });
+            const tableWrapper = element('div', 'table-responsive', '');
+            tableWrapper.append(table);
+            card.append(tableWrapper);
+            card.append(element('div', 'small text-secondary', `Declared module outputs: ${module?.outputs?.join(', ') || 'Unavailable'}`));
+            opentofuContainer.append(card);
+        });
+    };
+    workflowEditor.addEventListener('input', renderOpenTofu);
+    workflowEditor.addEventListener('change', renderOpenTofu);
+    workflowEditor.addEventListener('input', () => {
+        const workflow = readWorkflow();
+        if (!workflow) return;
+        const source = JSON.parse(document.getElementById('studio_complete_source').textContent);
+        source.spec.workflow_definition = workflow;
+        document.getElementById('studio_complete_source').textContent = JSON.stringify(source, null, 2);
+        document.getElementById('studio_source_notice').classList.remove('d-none');
+        document.getElementById('studio_source_unsaved').classList.remove('d-none');
+    });
+    window.refreshBlueprintOpenTofu = renderOpenTofu;
+    renderOpenTofu();
     const render = () => {
         const workflow = readWorkflow();
         container.replaceChildren();
@@ -286,7 +607,7 @@
         dirty.textContent = message;
         publishButtons.forEach(button => {
             button.disabled = true;
-            button.title = 'Save and validate the current revision before publishing';
+            button.title = 'Save and validate the current revision before review';
         });
     };
     form?.addEventListener('input', () => markDirty());
@@ -338,6 +659,7 @@
             document.getElementById('studio_ui_hints').value = JSON.stringify(Array.isArray(p.ui_hints) && p.ui_hints.length === 0 ? {} : (p.ui_hints || {}), null, 2);
             document.getElementById('studio_workflow').value = JSON.stringify(p.workflow_definition, null, 2);
             window.refreshBlueprintAnsibleEditors?.();
+            window.refreshBlueprintOpenTofu?.();
             document.getElementById('studio_maintenance').value = JSON.stringify(p.maintenance_actions || [], null, 2);
             document.querySelectorAll('.studio-day2').forEach(input => input.checked = (p.day2_actions || []).includes(input.value));
 

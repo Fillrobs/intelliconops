@@ -18,13 +18,14 @@ class BlueprintCatalogueController extends Controller
     public function index(Request $request, BlueprintCatalogueAccess $access)
     {
         $blueprints = Blueprint::query()
-            ->where('status', 'published')
+            ->where(fn ($query) => $query->where('status', 'published')->orWhere(fn ($query) => $query->where('status', 'draft')->whereNotNull('base_version')))
             ->with(['currentVersion', 'groupAccesses.group.cloudAccount'])
             ->orderBy('category')
             ->orderBy('sort_order')
             ->get()
             ->map(function (Blueprint $blueprint) use ($request, $access) {
                 $blueprint->setRelation('eligibleGroups', $access->eligibleGroups($blueprint, $request->user()));
+                $blueprint->setRelation('catalogueVersion', $blueprint->requestableVersion());
 
                 return $blueprint;
             })

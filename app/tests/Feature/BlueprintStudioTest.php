@@ -157,7 +157,12 @@ class BlueprintStudioTest extends TestCase
     public function test_generated_draft_can_be_persisted_validated_and_published_with_immutable_provenance(): void
     {
         $admin = $this->user('administrator');
+        $content = "terraform {}\n";
+        $fileHash = hash('sha256', $content);
+        $manifest = ['module_key' => 'azure/linux_vm', 'module_version' => '1.0.0', 'algorithm' => 'sha256-path-file-v1',
+            'checksum' => hash('sha256', "main.tf\0{$fileHash}\n"), 'files' => [['path' => 'main.tf', 'sha256' => $fileHash, 'content' => $content]]];
         Http::fake([
+            '*/v1/iac/module-source*' => Http::response($manifest),
             '*/v1/automation/validate' => Http::response([
                 'ok' => true,
                 'checks' => [
@@ -175,6 +180,7 @@ class BlueprintStudioTest extends TestCase
             'os_family' => 'linux',
         ])->assertOk();
         $draft = $generatedResponse->json('draft');
+        $draft['workflow_definition']['steps'][0]['config']['module_source_checksum'] = $manifest['checksum'];
         $generationId = $generatedResponse->json('generation_id');
 
         $this->actingAs($admin)->post(route('blueprints.store'), [
@@ -200,9 +206,16 @@ class BlueprintStudioTest extends TestCase
             ->assertSessionHas('success');
         $this->assertSame('passed', $blueprint->fresh()->validation_status);
 
-        $this->actingAs($admin)->post(route('blueprints.publish', $blueprint), [
-            'changelog' => 'Publish validated generated OpenTofu workflow.',
-        ])->assertRedirect()->assertSessionHas('success');
+        $blueprint->refresh();
+        $this->actingAs($admin)->postJson(route('blueprints.reviews.store', $blueprint), [
+            'revision' => $blueprint->revision,
+            'bundle_checksum' => $blueprint->bundle_checksum,
+            'comment' => 'Publish validated generated OpenTofu workflow.',
+        ])->assertCreated();
+        $review = $blueprint->changeReviews()->firstOrFail();
+        $this->actingAs($this->user('administrator'))->postJson(route('blueprints.reviews.decide', [$review, 'approved']), [
+            'bundle_checksum' => $review->bundle_checksum,
+        ])->assertOk();
 
         $version = $blueprint->fresh()->versions()->where('version', '1.0.0')->firstOrFail();
         $this->assertSame('published', $version->status);

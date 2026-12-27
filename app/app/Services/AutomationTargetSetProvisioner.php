@@ -2,11 +2,16 @@
 
 namespace App\Services;
 
+use App\Enums\JobStatus;
 use App\Models\AutomationRun;
 use App\Models\AutomationWorkflowVersion;
+use App\Models\BlueprintVersion;
 use App\Models\CloudAccount;
+use App\Models\ProvisioningJob;
+use App\Models\RequestSnapshot;
 use App\Models\User;
 use App\Models\VirtualMachine;
+use App\Models\VmGroup;
 use App\Support\Audit;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -18,11 +23,18 @@ class AutomationTargetSetProvisioner
     public const ERROR_KEY = 'automation_workflow_run';
 
     /** @var array<int, string> */
-    private const SPEC_FIELDS = ['count', 'module_key', 'module_version', 'cloud_account_id', 'inputs'];
+    private const SPEC_FIELDS = [
+        'count', 'module_key', 'module_version', 'cloud_account_id', 'vm_group_id',
+        'blueprint_version_id', 'inputs',
+    ];
 
     public function __construct(
         private readonly IacModuleCatalog $catalog,
         private readonly IacDeploymentManager $manager,
+        private readonly BlueprintCatalogueAccess $catalogue,
+        private readonly BlueprintWorkflowValidator $workflows,
+        private readonly BlueprintOutputService $contracts,
+        private readonly IdempotencyService $idempotency,
     ) {}
 
     /**
@@ -85,8 +97,12 @@ class AutomationTargetSetProvisioner
                     $role,
                     $value['provision'],
                     $selectedVm,
+                    $user,
                     in_array($role, $fanOutRoles, true),
                     in_array($role, $joinRoles, true),
+                    $version->steps->contains(
+                        fn ($step) => $step->blueprintVersion?->approved_review_id !== null
+                    ),
                 );
 
                 continue;
@@ -105,14 +121,16 @@ class AutomationTargetSetProvisioner
     }
 
     /**
-     * @return array{count: int, module_key: string, module_version: string, cloud_account_id: int, inputs: array<string, mixed>}
+     * @return array{count: int, module_key: string, module_version: string, cloud_account_id: int, vm_group_id?: int, blueprint_version_id?: int, inputs: array<string, mixed>}
      */
     private function validateSpec(
         string $role,
         mixed $spec,
         VirtualMachine $selectedVm,
+        User $user,
         bool $fanOut,
         bool $join,
+        bool $governed,
     ): array {
         if (! is_array($spec) || array_is_list($spec)) {
             $this->fail("Target set role '{$role}' provisioning spec must be an object.");
@@ -158,13 +176,20 @@ class AutomationTargetSetProvisioner
             $this->fail("Target set role '{$role}' provisioning spec module '{$moduleKey}' does not match the account provider '{$account->provider}'.");
         }
 
+        $blueprintVersionId = $this->integerField($spec['blueprint_version_id'] ?? null);
         $inputs = $spec['inputs'] ?? [];
         if (! is_array($inputs) || array_is_list($inputs)) {
             $this->fail("Target set role '{$role}' provisioning spec inputs must be an object.");
         }
         $moduleInputs = collect($module['inputs'])->keyBy('name');
+        $blueprintSchemaInputs = collect();
+        if ($blueprintVersionId !== null) {
+            $schema = BlueprintVersion::find($blueprintVersionId)?->schema ?? [];
+            $blueprintSchemaInputs = collect($schema['properties'] ?? []);
+        }
         foreach ($moduleInputs as $name => $definition) {
             if (($definition['required'] ?? false)
+                && $blueprintVersionId === null
                 && ! isset($definition['binding'])
                 && $name !== 'name'
                 && ! array_key_exists($name, $inputs)) {
@@ -172,18 +197,54 @@ class AutomationTargetSetProvisioner
             }
         }
         foreach (array_keys($inputs) as $name) {
-            if (! $moduleInputs->has($name)) {
+            if (! $moduleInputs->has($name) && ! $blueprintSchemaInputs->has($name)) {
                 $this->fail("Target set role '{$role}' provisioning spec input '{$name}' is not declared by module '{$moduleKey}'.");
             }
         }
 
-        return [
+        $validated = [
             'count' => $count,
             'module_key' => $moduleKey,
             'module_version' => $moduleVersion,
             'cloud_account_id' => $accountId,
             'inputs' => $inputs,
         ];
+
+        if ($governed) {
+            $groupId = $this->integerField($spec['vm_group_id'] ?? null);
+            if ($blueprintVersionId === null || $groupId === null) {
+                $this->fail("Target set role '{$role}' requires blueprint_version_id and vm_group_id for governed automatic provisioning.");
+            }
+
+            $blueprintVersion = BlueprintVersion::query()->with(['blueprint', 'approvedReview'])->find($blueprintVersionId);
+            if (! $blueprintVersion?->isExecutionEligible() || $blueprintVersion->approved_review_id === null) {
+                $this->fail("Target set role '{$role}' must reference an independently approved provisioning Blueprint version.");
+            }
+            if ($blueprintVersion->blueprint->provider !== $account->provider) {
+                $this->fail("Target set role '{$role}' provisioning Blueprint provider does not match the cloud account.");
+            }
+            $step = collect($blueprintVersion->workflow_definition['steps'] ?? [])->first(
+                fn (array $step) => ($step['type'] ?? null) === 'opentofu'
+                    && data_get($step, 'config.module_key') === $moduleKey
+                    && data_get($step, 'config.module_version') === $moduleVersion
+            );
+            if (! $step || ! IacModuleSourceService::validChecksum(data_get($step, 'config.module_source_checksum'))) {
+                $this->fail("Target set role '{$role}' provisioning Blueprint does not pin the selected module source.");
+            }
+
+            $group = VmGroup::query()->with(['members', 'cloudAccount'])->find($groupId);
+            if (! $group || (int) $group->cloud_account_id !== (int) $accountId
+                || ! $this->catalogue->canConsumeVersion($blueprintVersion, $group, $user)) {
+                $this->fail("Target set role '{$role}' VM group is unavailable or outside the provisioning Blueprint scope.");
+            }
+
+            $validated['blueprint_version_id'] = $blueprintVersionId;
+            $validated['vm_group_id'] = $groupId;
+        } elseif (isset($spec['blueprint_version_id']) || isset($spec['vm_group_id'])) {
+            $this->fail("Target set role '{$role}' governance fields require an independently governed Workflow.");
+        }
+
+        return $validated;
     }
 
     public function needsProvisioning(AutomationRun $run): bool
@@ -219,6 +280,17 @@ class AutomationTargetSetProvisioner
 
         try {
             foreach ($specs as $role => $spec) {
+                if (isset($spec['blueprint_version_id'])) {
+                    DB::transaction(function () use ($run, $user, $role, $spec) {
+                        $jobs = [];
+                        for ($i = 0; $i < $spec['count']; $i++) {
+                            $jobs[] = $this->queueGovernedNode($run, $user, $role, $spec, $i);
+                        }
+                        $this->recordGovernedJobs($run, $role, $jobs);
+                    });
+
+                    continue;
+                }
                 $vms = [];
                 for ($i = 0; $i < $spec['count']; $i++) {
                     $vms[] = $this->provisionNode($run, $user, $role, $spec, $i);
@@ -235,6 +307,82 @@ class AutomationTargetSetProvisioner
             throw $exception;
         }
 
+        if ($provisionedByRole !== [] && $this->governedJobs($run->fresh())->isEmpty()) {
+            return $this->finishProvisioning($run, $targetSet, $provisionedByRole);
+        }
+
+        return $run->fresh(['starter', 'virtualMachine', 'stepRuns.versionStep', 'stepRuns.nodeVm']);
+    }
+
+    public function synchronize(AutomationRun $run): AutomationRun
+    {
+        $jobs = $this->governedJobs($run);
+        $expected = collect($run->context['provisioning']['jobs'] ?? [])->flatten()->count();
+        if ($expected === 0) {
+            return $run->fresh();
+        }
+        if ($jobs->count() !== $expected) {
+            $this->failRun($run, 'A governed target provisioning job is unavailable; no further workflow execution will occur.');
+
+            return $run->fresh();
+        }
+        $failed = $jobs->first(
+            fn (ProvisioningJob $job) => in_array($job->status, [
+                JobStatus::Failed, JobStatus::Rejected, JobStatus::Cancelled,
+            ], true)
+        );
+        if ($failed) {
+            foreach ($jobs as $job) {
+                if ($job->id === $failed->id
+                    || ! in_array($job->status, [
+                        JobStatus::PendingApproval, JobStatus::PendingRelease, JobStatus::Queued,
+                    ], true)) {
+                    continue;
+                }
+                $job->update([
+                    'status' => JobStatus::Cancelled,
+                    'error' => 'A sibling governed target request failed or was declined.',
+                    'finished_at' => now(),
+                ]);
+                $job->events()->create([
+                    'level' => 'warning',
+                    'phase' => 'target_provisioning',
+                    'message' => 'A sibling governed target request failed or was declined.',
+                    'progress' => 100,
+                    'created_at' => now(),
+                ]);
+            }
+            $message = $failed->error ?: "Target provisioning job {$failed->id} did not complete.";
+            $this->failRun($run, $message);
+
+            return $run->fresh();
+        }
+        if ($jobs->contains(fn (ProvisioningJob $job) => $job->status !== JobStatus::Succeeded)) {
+            return $run->fresh();
+        }
+
+        $targetSet = $run->target_set ?? [];
+        $provisionedByRole = [];
+        foreach (($run->context['provisioning']['jobs'] ?? []) as $role => $jobIds) {
+            $provisionedByRole[$role] = [];
+            foreach ($jobIds as $jobId) {
+                $job = $jobs->get((int) $jobId);
+                if (! $job?->virtualMachine) {
+                    $this->failRun($run, "Target provisioning job {$jobId} did not produce an inventoried VM.");
+
+                    return $run->fresh();
+                }
+                $provisionedByRole[$role][] = $job->virtualMachine;
+                $targetSet[$role][] = $job->virtual_machine_id;
+            }
+            $targetSet[$role] = array_values(array_unique($targetSet[$role]));
+        }
+
+        return $this->finishProvisioning($run, $targetSet, $provisionedByRole);
+    }
+
+    private function finishProvisioning(AutomationRun $run, array $targetSet, array $provisionedByRole): AutomationRun
+    {
         DB::transaction(function () use ($run, $targetSet, $provisionedByRole) {
             $locked = AutomationRun::query()->lockForUpdate()->findOrFail($run->id);
             $context = $locked->context ?? [];
@@ -286,6 +434,203 @@ class AutomationTargetSetProvisioner
         });
 
         return $run->fresh(['starter', 'virtualMachine', 'stepRuns.versionStep', 'stepRuns.nodeVm']);
+    }
+
+    private function queueGovernedNode(
+        AutomationRun $run,
+        User $user,
+        string $role,
+        array $spec,
+        int $index,
+    ): ProvisioningJob {
+        $version = BlueprintVersion::query()->with('blueprint')->findOrFail($spec['blueprint_version_id']);
+        $group = VmGroup::query()->with(['members', 'cloudAccount'])->findOrFail($spec['vm_group_id']);
+        abort_unless($version->isExecutionEligible() && $version->approved_review_id !== null, 409, 'The provisioning Blueprint approval is no longer valid.');
+        abort_unless($this->catalogue->canConsumeVersion($version, $group, $user), 403, 'The provisioning Blueprint is unavailable to this VM group and user.');
+
+        $workflow = $this->workflows->validate($version->workflow_definition ?? []);
+        $moduleStep = collect($workflow['steps'])->first(
+            fn (array $step) => ($step['type'] ?? null) === 'opentofu'
+                && data_get($step, 'config.module_key') === $spec['module_key']
+                && data_get($step, 'config.module_version') === $spec['module_version']
+        );
+        abort_unless($moduleStep, 409, 'The approved provisioning workflow no longer matches the target role specification.');
+        $inputs = $this->blueprintInputs(
+            $moduleStep['config']['inputs'] ?? [],
+            $spec['inputs'] ?? [],
+            $this->nodeName($run, $role, $index),
+            array_keys($version->schema['properties'] ?? []),
+        );
+        $inputs = $this->contracts->validateInputs(
+            [...($version->defaults ?? []), ...$inputs],
+            $version->schema ?? ['type' => 'object', 'properties' => [], 'required' => []],
+        );
+        $workflowChecksum = $this->workflows->checksum($workflow);
+        abort_unless(hash_equals((string) $version->workflow_checksum, $workflowChecksum), 409, 'The approved provisioning workflow checksum is invalid.');
+
+        $name = $inputs['name'];
+        $region = (string) ($inputs['region'] ?? $group->region);
+        $resourceGroup = (string) ($inputs['resource_group_name'] ?? $group->resource_group_name);
+        $size = (string) ($inputs['size'] ?? $inputs['instance_type'] ?? $inputs['machine_type'] ?? 'unknown');
+        $image = (string) ($inputs['image'] ?? $version->defaults['image'] ?? 'ubuntu-24.04');
+        $disk = (int) ($inputs['os_disk_gb'] ?? $inputs['root_volume_gb'] ?? 32);
+        $network = [
+            'subnet_id' => $inputs['network']['subnet_id'] ?? $inputs['subnet_id'] ?? $inputs['subnetwork'] ?? null,
+            'public_ip' => (bool) ($inputs['network']['public_ip'] ?? $inputs['public_ip'] ?? $inputs['associate_public_ip'] ?? false),
+        ];
+        $metadata = ['run_ansible' => false, 'automation_run_id' => $run->id, 'target_role' => $role];
+        $vm = VirtualMachine::query()->firstOrCreate(
+            ['cloud_account_id' => $group->cloud_account_id, 'name' => $name],
+            [
+                'vm_group_id' => $group->id,
+                'blueprint_id' => $version->blueprint_id,
+                'owner_user_id' => $user->id,
+                'provider' => $group->cloudAccount->provider,
+                'status' => 'requested',
+                'region' => $region,
+                'resource_group_name' => $resourceGroup,
+                'size' => $size,
+                'image' => $image,
+                'os_disk_gb' => $disk,
+                'network' => $network,
+                'metadata' => $metadata,
+                'desired_state' => [
+                    'name' => $name, 'region' => $region, 'size' => $size,
+                    'image' => $image, 'os_disk_gb' => $disk,
+                ],
+            ],
+        );
+        abort_unless((int) $vm->vm_group_id === (int) $group->id
+            && (int) $vm->blueprint_id === (int) $version->blueprint_id, 409, 'The generated target VM name is already owned by another governed request.');
+
+        $request = [
+            'name' => $name,
+            'region' => $region,
+            'resource_group_name' => $resourceGroup,
+            'size' => $size,
+            'image' => $image,
+            'os_disk_gb' => $disk,
+            'network' => $network,
+            'metadata' => $metadata,
+            'blueprint_version_id' => $version->id,
+            'bundle_checksum' => $version->bundle_checksum,
+            'vm_group_id' => $group->id,
+            'cloud_account_id' => $group->cloud_account_id,
+            'automation_run_id' => $run->id,
+            'automation_target_role' => $role,
+            'automation_target_index' => $index,
+            'blueprint_inputs' => $inputs,
+        ];
+        $requiresApproval = (bool) data_get($version->source_bundle, 'spec.requires_approval');
+
+        [$job, $created] = $this->idempotency->firstOrCreate([
+            'virtual_machine_id' => $vm->id,
+            'requested_by' => $user->id,
+            'action' => 'create',
+            'status' => $requiresApproval ? JobStatus::PendingApproval : JobStatus::PendingRelease,
+            'request' => $request,
+        ], $request);
+        if (! $created) {
+            return $job;
+        }
+
+        RequestSnapshot::create([
+            'provisioning_job_id' => $job->id,
+            'virtual_machine_id' => $vm->id,
+            'blueprint_id' => $version->blueprint_id,
+            'blueprint_version' => $version->version,
+            'blueprint_version_id' => $version->id,
+            'bundle_checksum' => $version->bundle_checksum,
+            'request_params' => $request,
+            'output_schema' => $version->output_schema,
+            'workflow_definition' => $workflow,
+            'workflow_checksum' => $workflowChecksum,
+            'effective_policy' => [
+                'execution_mode' => 'workflow_target_provisioning',
+                'automation_run_id' => $run->id,
+                'target_role' => $role,
+                'requires_approval' => $requiresApproval,
+                'group_role' => $group->roleFor($user),
+                'provider' => $group->cloudAccount->provider,
+            ],
+            'approval_required' => $requiresApproval ? 'yes' : 'no',
+            'requested_by' => $user->id,
+        ]);
+        $job->events()->create([
+            'phase' => $requiresApproval ? 'approval' : 'execution_release',
+            'message' => $requiresApproval
+                ? "Workflow target provisioning for role '{$role}' is awaiting operational approval."
+                : "Workflow target provisioning for role '{$role}' is awaiting operator release.",
+            'progress' => 5,
+            'created_at' => now(),
+        ]);
+        Audit::record('automation_workflow.target_provisioning_requested', $job, null, [
+            'automation_run_id' => $run->id,
+            'target_role' => $role,
+            'target_index' => $index,
+            'blueprint_version_id' => $version->id,
+        ]);
+
+        return $job;
+    }
+
+    private function recordGovernedJobs(AutomationRun $run, string $role, array $jobs): void
+    {
+        DB::transaction(function () use ($run, $role, $jobs) {
+            $locked = AutomationRun::query()->lockForUpdate()->findOrFail($run->id);
+            $context = $locked->context ?? [];
+            $context['provisioning']['jobs'][$role] = array_map(
+                fn (ProvisioningJob $job) => $job->id,
+                $jobs,
+            );
+            $locked->update(['context' => $context]);
+        });
+    }
+
+    private function governedJobs(AutomationRun $run)
+    {
+        $ids = collect($run->context['provisioning']['jobs'] ?? [])->flatten()->map(
+            fn ($id) => (int) $id
+        )->all();
+
+        return ProvisioningJob::query()
+            ->with('virtualMachine')
+            ->whereIn('id', $ids)
+            ->get()
+            ->keyBy('id');
+    }
+
+    private function integerField(mixed $value): ?int
+    {
+        if (is_string($value) && ctype_digit($value)) {
+            $value = (int) $value;
+        }
+
+        return is_int($value) && $value > 0 ? $value : null;
+    }
+
+    private function blueprintInputs(array $moduleBindings, array $provisioningInputs, string $name, array $allowed): array
+    {
+        $inputs = $provisioningInputs;
+        foreach ($moduleBindings as $moduleInput => $binding) {
+            $value = array_key_exists($moduleInput, $provisioningInputs)
+                ? $provisioningInputs[$moduleInput]
+                : null;
+            if ($value === null && $moduleInput !== 'name') {
+                continue;
+            }
+            if ($moduleInput === 'name') {
+                $value = $name;
+            }
+            if (is_string($binding)
+                && preg_match('/^\{\{\s*inputs\.([a-z][a-z0-9_.]*)\s*\}\}$/i', $binding, $matches) === 1) {
+                data_set($inputs, $matches[1], $value);
+            }
+        }
+        $inputs = array_intersect_key($inputs, array_flip($allowed));
+        $inputs['name'] = $name;
+
+        return $inputs;
     }
 
     private function provisionNode(

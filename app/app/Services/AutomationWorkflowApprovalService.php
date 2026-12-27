@@ -18,34 +18,48 @@ class AutomationWorkflowApprovalService
         private readonly AutomationWorkflowNotificationService $notifications,
     ) {}
 
-    public function canDecide(User $user, AutomationStepRun $stepRun): bool
+    public function canDecide(User $user, AutomationStepRun $stepRun, string $permission = 'jobs.approve'): bool
     {
-        return $this->notifications->canDecide($user, $stepRun)
+        $job = $stepRun->provisioningJob;
+        $release = app(BlueprintExecutionReleaseService::class);
+        $allowed = $job && $release->governed($job)
+            ? $release->canOperationalDecide($job, $user, $permission)
+            : $this->notifications->canDecide($user, $stepRun);
+
+        return $allowed
             && $stepRun->status === AutomationStepRun::WAITING_APPROVAL
             && $stepRun->provisioningJob?->status === JobStatus::PendingApproval;
     }
 
-    public function approve(AutomationStepRun $stepRun, User $user): AutomationRun
+    public function approve(AutomationStepRun $stepRun, User $user, ?string $comment = null): AutomationRun
     {
-        $this->authorizeDecision($stepRun, $user);
+        $this->authorizeDecision($stepRun, $user, 'jobs.approve');
 
-        $jobId = DB::transaction(function () use ($stepRun, $user): int {
+        $jobId = DB::transaction(function () use ($stepRun, $user, $comment): int {
             $lockedStep = AutomationStepRun::query()->lockForUpdate()->findOrFail($stepRun->id);
             $job = $lockedStep->provisioningJob()->lockForUpdate()->firstOrFail();
             $this->ensurePending($lockedStep, $job->status);
+            $release = app(BlueprintExecutionReleaseService::class);
+            $governed = $release->governed($job);
+            if (! $governed) {
+                $release->verifyReleased($job);
+            }
+            abort_if($governed && ! $release->canOperationalDecide($job, $user, 'jobs.approve'), 403);
             $job->update([
-                'status' => JobStatus::Queued,
+                'status' => $governed ? JobStatus::PendingRelease : JobStatus::Queued,
                 'approved_by' => $user->id,
                 'approved_at' => now(),
                 'error' => null,
             ]);
+            $release->recordOperationalDecision($job, $user, 'approved', $comment);
             $job->events()->create([
                 'phase' => 'workflow_approval',
-                'message' => "Workflow step approved by {$user->name}.",
+                'message' => "Workflow step approved by {$user->name}.".($governed ? ' Awaiting operator release.' : ''),
                 'progress' => 10,
                 'context' => [
                     'automation_run_id' => $lockedStep->automation_run_id,
                     'automation_step_run_id' => $lockedStep->id,
+                    'comment' => $comment,
                 ],
                 'created_at' => now(),
             ]);
@@ -53,6 +67,7 @@ class AutomationWorkflowApprovalService
                 'automation_run_id' => $lockedStep->automation_run_id,
                 'provisioning_job_id' => $job->id,
                 'approved_by' => $user->id,
+                'comment' => $comment,
             ]);
 
             return $job->id;
@@ -66,19 +81,22 @@ class AutomationWorkflowApprovalService
 
     public function reject(AutomationStepRun $stepRun, User $user, string $reason): AutomationRun
     {
-        $this->authorizeDecision($stepRun, $user);
+        $this->authorizeDecision($stepRun, $user, 'jobs.reject');
         $reason = trim($reason);
 
         $jobId = DB::transaction(function () use ($stepRun, $user, $reason): int {
             $lockedStep = AutomationStepRun::query()->lockForUpdate()->findOrFail($stepRun->id);
             $job = $lockedStep->provisioningJob()->lockForUpdate()->firstOrFail();
             $this->ensurePending($lockedStep, $job->status);
+            $release = app(BlueprintExecutionReleaseService::class);
+            abort_if($release->governed($job) && ! $release->canOperationalDecide($job, $user, 'jobs.reject'), 403);
             $job->update([
                 'status' => JobStatus::Rejected,
                 'approved_by' => $user->id,
                 'finished_at' => now(),
                 'error' => $reason,
             ]);
+            $release->recordOperationalDecision($job, $user, 'declined', $reason);
             $job->events()->create([
                 'level' => 'warning',
                 'phase' => 'workflow_approval',
@@ -106,10 +124,14 @@ class AutomationWorkflowApprovalService
         return $run;
     }
 
-    private function authorizeDecision(AutomationStepRun $stepRun, User $user): void
+    private function authorizeDecision(AutomationStepRun $stepRun, User $user, string $permission): void
     {
         $stepRun->loadMissing(['run.virtualMachine.group.members', 'provisioningJob']);
-        if (! $this->notifications->canDecide($user, $stepRun)) {
+        $job = $stepRun->provisioningJob;
+        $release = app(BlueprintExecutionReleaseService::class);
+        if ($job && $release->governed($job)
+            ? ! $release->canOperationalDecide($job, $user, $permission)
+            : ! $this->notifications->canDecide($user, $stepRun)) {
             throw new AuthorizationException('You are not authorized to decide this Workflow approval.');
         }
         $this->ensurePending($stepRun, $stepRun->provisioningJob?->status);

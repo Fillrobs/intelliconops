@@ -7,13 +7,19 @@
         <h1 class="page-title">Blueprint definitions</h1>
         <p class="text-secondary mb-0">Draft, validate and publish versioned service definitions. Consumption is governed in Catalogue Admin.</p>
     </div>
-    @if(auth()->user()->hasPermission('*'))
     <div class="d-flex gap-2">
+        <a href="{{ route('blueprints.adoption.index') }}" class="btn btn-outline-primary"><i class="bi bi-list-check me-1"></i>Catalogue adoption</a>
+        @if(auth()->user()->hasPermission('blueprints.review'))
+        <a href="{{ route('blueprints.reviews.index') }}" class="btn btn-outline-primary"><i class="bi bi-clipboard-check me-1"></i>Change reviews</a>
+        @endif
+        @if(auth()->user()->hasPermission('*'))
         <a href="{{ route('catalogue.admin') }}" class="btn btn-outline-primary"><i class="bi bi-grid me-1"></i>Catalogue Admin</a>
         <a href="{{ route('automation-knowledge.index') }}" class="btn btn-outline-secondary"><i class="bi bi-database-check me-1"></i>Knowledge sources</a>
+        @endif
+        @if(auth()->user()->hasPermission('blueprints.author'))
         <a href="{{ route('blueprints.create') }}" class="btn btn-primary"><i class="bi bi-plus-lg me-1"></i>Create blueprint</a>
+        @endif
     </div>
-    @endif
 </div>
 
 @forelse($blueprints as $category => $items)
@@ -32,6 +38,9 @@
                             <h3 class="h6 mb-0">{{ $blueprint->label }}</h3>
                             <span class="badge bg-{{ $blueprint->status_badge }}">{{ ucfirst($blueprint->status) }}</span>
                             <span class="badge bg-info ms-1">{{ strtoupper($blueprint->provider) }}</span>
+                            @if($blueprint->status === 'published' && $blueprint->catalogue_review_required && ! $blueprint->isRequestable())
+                                <span class="badge bg-warning text-dark">Approval required</span>
+                            @endif
                         </div>
                     </div>
                     <p class="small text-secondary mb-3">{{ Str::limit($blueprint->description, 150) }}</p>

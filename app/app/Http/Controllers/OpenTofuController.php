@@ -521,7 +521,8 @@ class OpenTofuController extends Controller
         if ($plan->destroy_count > 0 || $plan->replace_count > 0) {
             abort_unless($request->user()->hasPermission('iac.destroy'), 403);
         }
-        $outcome = $manager->approve($deployment, $plan, $request->user());
+        $validated = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $outcome = $manager->approve($deployment, $plan, $request->user(), comment: $validated['comment'] ?? null);
 
         return redirect()->route('opentofu.show', $deployment)
             ->with($outcome['ok'] ? 'success' : 'error', $outcome['ok']
@@ -536,7 +537,8 @@ class OpenTofuController extends Controller
         IacDeploymentManager $manager,
     ) {
         abort_unless($plan->iac_deployment_id === $deployment->id, 404);
-        $outcome = $manager->reject($deployment, $plan, $request->user());
+        $validated = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $outcome = $manager->reject($deployment, $plan, $request->user(), $validated['comment'] ?? null);
 
         return redirect()->route('opentofu.show', $deployment)
             ->with($outcome['ok'] ? 'success' : 'error', $outcome['ok']

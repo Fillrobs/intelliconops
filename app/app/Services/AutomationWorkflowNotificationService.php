@@ -21,7 +21,7 @@ class AutomationWorkflowNotificationService
             'provisioningJob',
         ]);
         $run = $stepRun->run;
-        $virtualMachine = $run->virtualMachine;
+        $virtualMachine = $stepRun->nodeVm ?? $run->virtualMachine;
         if (! $virtualMachine || ! $stepRun->provisioningJob) {
             return;
         }
@@ -74,8 +74,9 @@ class AutomationWorkflowNotificationService
 
         $stepNumber = $stepRun->sequence + 1;
         $approved = $decision === 'approved';
+        $waitingRelease = $stepRun->provisioningJob?->status === \App\Enums\JobStatus::PendingRelease;
         $body = $approved
-            ? "{$decisionMaker->name} approved step {$stepNumber}, '{$stepRun->versionStep->name}'. Execution has resumed."
+            ? "{$decisionMaker->name} approved step {$stepNumber}, '{$stepRun->versionStep->name}'. ".($waitingRelease ? 'Awaiting operator release.' : 'Execution has resumed.')
             : "{$decisionMaker->name} rejected step {$stepNumber}, '{$stepRun->versionStep->name}'. Reason: {$reason}";
         $this->notifications->dispatch(
             $approved ? 'workflow.approval.approved' : 'workflow.approval.rejected',
@@ -89,8 +90,12 @@ class AutomationWorkflowNotificationService
 
     public function canDecide(User $user, AutomationStepRun $stepRun): bool
     {
-        $stepRun->loadMissing('run.virtualMachine.group.members');
-        $virtualMachine = $stepRun->run?->virtualMachine;
+        $stepRun->loadMissing(['run.virtualMachine.group.members', 'nodeVm.group.members', 'provisioningJob']);
+        $virtualMachine = $stepRun->nodeVm ?? $stepRun->run?->virtualMachine;
+        $release = app(BlueprintExecutionReleaseService::class);
+        if ($stepRun->provisioningJob && $release->governed($stepRun->provisioningJob)) {
+            return $release->canOperationalDecide($stepRun->provisioningJob, $user, 'jobs.approve');
+        }
         if (! $virtualMachine || ! Gate::forUser($user)->allows('view', $virtualMachine)) {
             return false;
         }
@@ -107,8 +112,8 @@ class AutomationWorkflowNotificationService
             'job_id' => $stepRun->provisioning_job_id,
             'workflow' => $stepRun->run->workflow->label,
             'workflow_step' => $stepRun->versionStep->name,
-            'vm_id' => $stepRun->run->virtual_machine_id,
-            'vm_name' => $stepRun->run->virtualMachine?->name,
+            'vm_id' => $stepRun->node_vm_id ?? $stepRun->run->virtual_machine_id,
+            'vm_name' => ($stepRun->nodeVm ?? $stepRun->run->virtualMachine)?->name,
         ];
     }
 }

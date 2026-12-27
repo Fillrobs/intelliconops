@@ -19,7 +19,9 @@
         <a class="btn btn-outline-primary" href="{{ $virtualMachine->azureBastionUrl() }}" target="_blank" rel="noopener noreferrer"><i class="bi bi-box-arrow-up-right me-1"></i>Open Bastion SSH</a>
         @elseif($virtualMachine->private_ip && $virtualMachine->status === 'running')
         <button class="btn btn-outline-primary" onclick="navigator.clipboard.writeText('ssh -i .local/aws/intelliconops-key.pem {{ $virtualMachine->provider === 'aws' ? 'ubuntu' : 'intelliconops' }}{!! '@'.$virtualMachine->private_ip !!}');this.textContent='Copied!';setTimeout(()=>this.textContent='SSH Connect',1500)"><i class="bi bi-terminal me-1"></i>SSH Connect</button>
-        <button class="btn btn-outline-success" onclick="openTerminal('{{ $virtualMachine->private_ip }}', '{{ $virtualMachine->provider }}')"><i class="bi bi-display me-1"></i>Open Terminal</button>
+        @if(auth()->user()->hasPermission('console.use'))
+        <button class="btn btn-outline-success" onclick="openTerminal('{{ $virtualMachine->private_ip }}', '{{ $virtualMachine->provider }}', '{{ route('virtual-machines.console.grant', $virtualMachine) }}')"><i class="bi bi-display me-1"></i>Open Terminal</button>
+        @endif
         @endif
         <form class="d-flex gap-2" method="post" action="{{ route('virtual-machines.actions',$virtualMachine) }}">@csrf
             <select class="form-select" name="action">@foreach(['start','stop','restart','sync','delete'] as $action)<option>{{ $action }}</option>@endforeach</select>
@@ -1142,7 +1144,23 @@ function closeTerminalTransport() {
     if (term) { term.dispose(); term = null; }
 }
 
-function openTerminal(host, provider) {
+async function openTerminal(host, provider, grantUrl) {
+    let grant;
+    try {
+        const response = await fetch(grantUrl, {
+            method: 'POST',
+            headers: {
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').content,
+            },
+        });
+        const data = await response.json();
+        if (!response.ok || !data.grant) throw new Error(data.message || 'Console authority could not be issued.');
+        grant = data.grant;
+    } catch (error) {
+        alert(error.message);
+        return;
+    }
     closeTerminalTransport();
     const modalElement = document.getElementById('terminalModal');
     const modal = new bootstrap.Modal(modalElement);
@@ -1172,6 +1190,9 @@ function openTerminal(host, provider) {
     ws.binaryType = 'arraybuffer';
     const terminal = term;
     const socket = ws;
+    socket.addEventListener('open', () => {
+        socket.send(JSON.stringify({type: 'auth', grant}));
+    }, {once: true});
 
     const sendResize = (cols = terminal.cols, rows = terminal.rows) => {
         if (socket.readyState === WebSocket.OPEN && Number.isInteger(cols) && Number.isInteger(rows)) {

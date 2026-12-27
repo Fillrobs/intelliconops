@@ -56,6 +56,26 @@ class ProvisioningJob extends Model
         return $this->hasOne(RequestSnapshot::class, 'provisioning_job_id');
     }
 
+    public function executionDecision()
+    {
+        return $this->hasOne(BlueprintExecutionDecision::class);
+    }
+
+    public function executionObservations()
+    {
+        return $this->hasMany(BlueprintExecutionObservation::class)->orderBy('id');
+    }
+
+    public function workerExecutionGrants()
+    {
+        return $this->hasMany(WorkerExecutionGrant::class)->orderBy('created_at')->orderBy('id');
+    }
+
+    public function operationalDecisions()
+    {
+        return $this->hasMany(BlueprintOperationalDecision::class)->orderBy('id');
+    }
+
     public function workflowRun()
     {
         return $this->hasOne(WorkflowRun::class, 'provisioning_job_id');

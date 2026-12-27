@@ -1,0 +1,38 @@
+server {
+    listen 8080;
+    server_name _;
+    root /usr/share/nginx/html;
+    absolute_redirect off;
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    location = / {
+        return 302 /__WIKI_DOCS_VERSION__/;
+    }
+
+    location = /preview {
+        return 302 /__WIKI_DOCS_VERSION__/;
+    }
+
+    location ^~ /preview/ {
+        rewrite ^/preview/(.*)$ /__WIKI_DOCS_VERSION__/$1 permanent;
+    }
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+
+    location ~* \.(?:css|js|map|json|png|svg|webp|woff2)$ {
+        expires 1h;
+        add_header Cache-Control "public, must-revalidate";
+        try_files $uri =404;
+    }
+
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+}

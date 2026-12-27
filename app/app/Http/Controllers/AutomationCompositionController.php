@@ -177,7 +177,7 @@ class AutomationCompositionController extends Controller
 
         return redirect()
             ->route('workflows.compose.plans.show', $plan)
-            ->with('success', "Reviewed Blueprint for step '{$step->step_key}' published.");
+            ->with('success', "Independently approved Blueprint attached to step '{$step->step_key}'.");
     }
 
     public function status(Request $request, AutomationCompositionPlan $plan): JsonResponse

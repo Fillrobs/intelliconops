@@ -132,6 +132,10 @@ class BlueprintPromotionTest extends TestCase
 
         $this->assertDatabaseCount('blueprints', 1);
         $this->assertDatabaseCount('blueprint_versions', 1);
+        $imported = Blueprint::where('name', 'imported-nginx')->firstOrFail();
+        $this->assertTrue($imported->catalogue_review_required);
+        $this->assertNull($imported->requestableVersion());
+        $this->assertNotNull($imported->versions()->firstOrFail()->source_bundle);
         $this->assertDatabaseCount('catalogue_promotion_batches', 2);
         $this->assertTrue(Blueprint::query()->where('name', 'imported-nginx')->firstOrFail()->updated_at->equalTo($historicTimestamp));
         $this->assertSame(1, $first['plan']['counts']['create']);

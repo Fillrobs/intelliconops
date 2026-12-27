@@ -200,6 +200,7 @@ class DriftField(BaseModel):
 class DriftDetectResponse(BaseModel):
     ok: bool = True
     external_id: str
+    identity_verified: bool = False
     vm_name: str
     drift_status: Literal["in_sync", "drifted", "unknown"]
     observed_state: dict[str, Any] = Field(default_factory=dict)
@@ -444,6 +445,7 @@ class IacValidationRequest(BaseModel):
     deployment_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
     module_key: str = Field(min_length=3, max_length=128, pattern=r"^[a-z][a-z0-9_-]*(/[a-z][a-z0-9_-]*){1,3}$")
     module_version: str = Field(min_length=5, max_length=32, pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
+    module_source_checksum: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     provider: Literal["azure", "aws", "gcp", "mock"]
     credentials: Credentials = Field(default_factory=Credentials)
     inputs: dict[str, Any] = Field(default_factory=dict)

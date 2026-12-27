@@ -4,6 +4,8 @@
 .git
 .gitignore
 .github
+site
+.wiki-build
 
 # Secrets & credentials — never bake into images
 .env

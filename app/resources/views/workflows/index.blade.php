@@ -6,7 +6,7 @@
         'succeeded' => 'success',
         'failed', 'cancelled' => 'danger',
         'running' => 'primary',
-        'waiting_approval' => 'warning',
+        'waiting_approval', 'waiting_release' => 'warning',
         default => 'secondary',
     };
 @endphp

@@ -176,8 +176,9 @@ class AutomationWorkflowRunner
             $inputs,
             $run->starter,
             dispatch: false,
-            approvalRequired: $stepRun->versionStep->approval_required && $stepRun->attempt_count === 0,
+            approvalRequired: $stepRun->versionStep->approval_required && ($stepRun->versionStep->blueprintVersion->approved_review_id !== null || $stepRun->attempt_count === 0),
             approvalEvidence: $approvalEvidence,
+            workflowStepRunId: $stepRun->id,
         );
         $stepRun = $this->runs->linkJob($stepRun->fresh(), $job);
 
@@ -307,7 +308,8 @@ class AutomationWorkflowRunner
 
     public function advanceForJob(ProvisioningJob|int $job): ?AutomationRun
     {
-        $jobId = $job instanceof ProvisioningJob ? $job->id : $job;
+        $job = $job instanceof ProvisioningJob ? $job->fresh() : ProvisioningJob::findOrFail($job);
+        $jobId = $job->id;
         $stepRun = AutomationStepRun::query()
             ->where('provisioning_job_id', $jobId)
             ->first()
@@ -315,6 +317,19 @@ class AutomationWorkflowRunner
                 ->whereHas('attempts', fn ($query) => $query->where('provisioning_job_id', $jobId))
                 ->first();
 
-        return $stepRun ? $this->advance($stepRun->run) : null;
+        if ($stepRun) {
+            return $this->advance($stepRun->run);
+        }
+        $runId = (int) ($job->request['automation_run_id'] ?? 0);
+        if ($runId <= 0) {
+            return null;
+        }
+        $run = AutomationRun::query()->find($runId);
+        if (! $run) {
+            return null;
+        }
+        $run = $this->runs->synchronizeTargetProvisioning($run);
+
+        return in_array($run->status, self::TERMINAL_STATUSES, true) ? $run : $this->advance($run);
     }
 }

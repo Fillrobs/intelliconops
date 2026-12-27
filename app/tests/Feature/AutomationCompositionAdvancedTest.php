@@ -13,6 +13,9 @@ use App\Models\User;
 use App\Services\AutomationCompositionPlanner;
 use App\Services\AutomationCompositionPlanValidator;
 use App\Services\BlueprintDraftAssistant;
+use App\Services\BlueprintChangeReviewService;
+use App\Services\BlueprintStudioValidationService;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
@@ -97,7 +100,7 @@ class AutomationCompositionAdvancedTest extends TestCase
         }
     }
 
-    public function test_low_risk_author_step_is_published_and_the_workflow_is_built(): void
+    public function test_low_risk_author_step_also_requires_independent_review(): void
     {
         $this->mockAssistant();
         $admin = $this->administrator();
@@ -108,13 +111,12 @@ class AutomationCompositionAdvancedTest extends TestCase
             ->assertRedirect();
 
         $plan->refresh();
-        $this->assertSame(AutomationCompositionPlan::PUBLISHED, $plan->status);
-        $version = AutomationWorkflowVersion::findOrFail($plan->automation_workflow_version_id);
-        $this->assertSame('published', $version->status);
-        $this->assertSame(1, $version->steps()->count());
+        $this->assertSame(AutomationCompositionPlan::AWAITING_REVIEW, $plan->status);
+        $this->assertNull($plan->automation_workflow_version_id);
         $blueprint = Blueprint::where('name', 'mock-authored-configure')->firstOrFail();
-        $this->assertSame('published', $blueprint->status);
-        $this->assertSame(AutomationCompositionPlanStep::PUBLISHED, $plan->steps()->first()->status);
+        $this->assertSame('draft', $blueprint->status);
+        $this->assertTrue($blueprint->catalogue_review_required);
+        $this->assertSame(AutomationCompositionPlanStep::AWAITING_REVIEW, $plan->steps()->first()->status);
     }
 
     public function test_high_risk_author_step_pauses_for_review_then_resumes(): void
@@ -137,7 +139,19 @@ class AutomationCompositionAdvancedTest extends TestCase
 
         $this->actingAs($admin)
             ->post(route('workflows.compose.plans.steps.review-publish', [$plan, $step]))
-            ->assertRedirect(route('workflows.compose.plans.show', $plan));
+            ->assertRedirect(route('workflows.compose.plans.show', $plan))->assertSessionHas('error');
+        $this->assertSame('draft', $blueprint->fresh()->status);
+
+        Http::fake(['*/v1/automation/validate' => Http::response(['checks' => [['key' => 'execute_component', 'status' => 'pass', 'message' => 'Valid']]])]);
+        $validation = app(BlueprintStudioValidationService::class)->run($blueprint, $admin);
+        $this->assertSame('passed', $validation->status);
+        $reviews = app(BlueprintChangeReviewService::class);
+        $review = $reviews->submit($blueprint->fresh(), $admin, $blueprint->revision, $validation->bundle_checksum, 'Review generated component');
+        $reviews->decide($review, $this->administrator(), 'approved', $review->bundle_checksum, 'Approved');
+
+        $this->actingAs($admin)
+            ->post(route('workflows.compose.plans.steps.review-publish', [$plan, $step]))
+            ->assertRedirect(route('workflows.compose.plans.show', $plan))->assertSessionHas('success');
 
         $plan->refresh();
         $this->assertSame(AutomationCompositionPlan::APPROVED, $plan->status);

@@ -202,7 +202,8 @@ class IacDeploymentController extends Controller
             $this->requirePermission($request, 'iac.destroy');
         }
         $deployment = $plan->deployment()->firstOrFail();
-        $outcome = $manager->approve($deployment, $plan, $request->user());
+        $validated = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $outcome = $manager->approve($deployment, $plan, $request->user(), comment: $validated['comment'] ?? null);
 
         return response()->json(
             array_filter(['message' => $outcome['message'], 'data' => $outcome['run']]),
@@ -214,7 +215,8 @@ class IacDeploymentController extends Controller
     {
         $this->requirePermission($request, 'iac.plan');
         $deployment = $plan->deployment()->firstOrFail();
-        $outcome = $manager->reject($deployment, $plan, $request->user());
+        $validated = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $outcome = $manager->reject($deployment, $plan, $request->user(), $validated['comment'] ?? null);
 
         return response()->json(
             array_filter(['message' => $outcome['message']]),

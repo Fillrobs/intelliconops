@@ -15,7 +15,7 @@ class BlueprintAiGenerationProvenanceTest extends TestCase
 
     public function test_blueprint_author_can_inspect_an_audited_ai_request_but_viewer_cannot(): void
     {
-        $author = $this->userWithPermissions('blueprint_author', ['blueprints.view', 'blueprints.author']);
+        $author = $this->userWithPermissions('test_blueprint_author', ['blueprints.view', 'blueprints.author']);
         $viewer = $this->userWithPermissions('blueprint_viewer_custom', ['blueprints.view']);
         $blueprint = Blueprint::create([
             'name' => 'provenance-test-blueprint',
@@ -72,7 +72,7 @@ class BlueprintAiGenerationProvenanceTest extends TestCase
             ->assertDontSee('Build the auditable Ubuntu web server.');
         $this->actingAs($viewer)->get(route('blueprints.studio', $blueprint))
             ->assertOk()
-            ->assertDontSee('AI provenance')
+            ->assertDontSee('data-bs-target="#studio-ai-provenance"', false)
             ->assertDontSee('Build the auditable Ubuntu web server.');
         $this->assertSame($snapshot, $generation->fresh()->llm_request_snapshot);
     }

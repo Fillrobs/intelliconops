@@ -101,6 +101,22 @@ class BlueprintWorkflowValidator
                 continue;
             }
             $this->validateConfig($path, $type, $config, $errors);
+            if ($type === 'opentofu' && array_key_exists('input_notes', $step)) {
+                $notes = $step['input_notes'];
+                $module = is_string($config['module_key'] ?? null) && is_string($config['module_version'] ?? null)
+                    ? $this->moduleCatalog->find($config['module_key'], $config['module_version'])
+                    : null;
+                $allowed = array_column($module['inputs'] ?? [], 'name');
+                if (! is_array($notes) || ($notes !== [] && array_is_list($notes))) {
+                    $errors[] = "{$path} OpenTofu input notes must be an object keyed by module input name.";
+                } else {
+                    foreach ($notes as $name => $note) {
+                        if (! in_array($name, $allowed, true) || ! is_string($note) || mb_strlen($note) > 1000) {
+                            $errors[] = "{$path} OpenTofu input notes must reference a declared module input and contain at most 1,000 characters.";
+                        }
+                    }
+                }
+            }
         }
 
         if ($opentofuSteps > 1) {
@@ -146,6 +162,9 @@ class BlueprintWorkflowValidator
     private function validateConfig(string $path, string $type, array $config, array &$errors): void
     {
         if ($type === 'opentofu') {
+            if (array_key_exists('module_source_checksum', $config) && ! IacModuleSourceService::validChecksum($config['module_source_checksum'])) {
+                $errors[] = "{$path} OpenTofu module source checksum must be a SHA-256 digest.";
+            }
             $module = null;
             if (! is_string($config['module_key'] ?? null)
                 || ! is_string($config['module_version'] ?? null)

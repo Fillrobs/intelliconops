@@ -12,6 +12,8 @@ class AutomationRun extends Model
 
     public const WAITING_APPROVAL = 'waiting_approval';
 
+    public const WAITING_RELEASE = 'waiting_release';
+
     public const SUCCEEDED = 'succeeded';
 
     public const FAILED = 'failed';

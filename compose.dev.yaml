@@ -19,6 +19,9 @@ x-app-environment: &app-environment
   SESSION_DRIVER: database
   INTELLICONOPS_WORKER_URL: http://python-worker:8000
   INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:-local-worker-token-change-me}
+  INTELLICONOPS_GOVERNANCE_SIGNING_KEY: ${INTELLICONOPS_GOVERNANCE_SIGNING_KEY:-}
+  INTELLICONOPS_REQUIRE_BLUEPRINT_APPROVAL: ${INTELLICONOPS_REQUIRE_BLUEPRINT_APPROVAL:-false}
+  INTELLICONOPS_BLUEPRINT_RELEASE_TTL_MINUTES: ${INTELLICONOPS_BLUEPRINT_RELEASE_TTL_MINUTES:-1440}
   BACKUP_DISK: backups
   BACKUP_DRIVER: local
   BACKUP_RETENTION_DAYS: 7
@@ -32,6 +35,7 @@ x-app-environment: &app-environment
 
 services:
   app:
+    restart: unless-stopped
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     build:
       context: .
@@ -64,6 +68,7 @@ services:
       retries: 12
 
   nginx:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/docker/nginx/Dockerfile.dev
@@ -81,6 +86,7 @@ services:
         condition: service_healthy
 
   queue:
+    restart: unless-stopped
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     build:
       context: .
@@ -109,6 +115,7 @@ services:
         condition: service_healthy
 
   scheduler:
+    restart: unless-stopped
     user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
     build:
       context: .
@@ -135,6 +142,7 @@ services:
         condition: service_healthy
 
   python-worker:
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/docker/python/Dockerfile
@@ -144,6 +152,9 @@ services:
       - no-new-privileges:true
     environment:
       INTELLICONOPS_WORKER_TOKEN: ${INTELLICONOPS_WORKER_TOKEN:-local-worker-token-change-me}
+      INTELLICONOPS_GOVERNANCE_SIGNING_KEY: ${INTELLICONOPS_GOVERNANCE_SIGNING_KEY:-}
+      INTELLICONOPS_REQUIRE_BLUEPRINT_APPROVAL: ${INTELLICONOPS_REQUIRE_BLUEPRINT_APPROVAL:-false}
+      INTELLICONOPS_GOVERNANCE_CONSUME_URL: http://nginx:8080/api/internal/worker-grants/consume
       AZURE_ADMIN_USERNAME: ${AZURE_ADMIN_USERNAME:-intelliconops}
       AZURE_ADMIN_SSH_PUBLIC_KEY: ${AZURE_ADMIN_SSH_PUBLIC_KEY:-}
       ANSIBLE_REMOTE_USER: ${ANSIBLE_REMOTE_USER:-intelliconops}
@@ -175,6 +186,7 @@ services:
       retries: 12
 
   db:
+    restart: unless-stopped
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_DB: intelliconops
@@ -191,6 +203,7 @@ services:
       retries: 12
 
   redis:
+    restart: unless-stopped
     image: redis:8-alpine
     volumes:
       - redis_data:/data
@@ -199,6 +212,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${DEV_NETWORK_SUBNET:-}
 
 volumes:
   postgres_data:

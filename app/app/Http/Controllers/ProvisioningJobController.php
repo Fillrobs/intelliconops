@@ -10,6 +10,7 @@ use App\Models\VmGroup;
 use App\Services\AutomationWorkflowApprovalService;
 use App\Services\AutomationWorkflowRunner;
 use App\Services\AutomationWorkflowRunService;
+use App\Services\BlueprintExecutionReleaseService;
 use App\Services\BuildPreflight;
 use App\Services\CloudWorker;
 use App\Services\IacDeploymentManager;
@@ -58,7 +59,21 @@ class ProvisioningJobController extends Controller
         $groupRole = $job->virtualMachine->group->roleFor(request()->user());
         $canApprove = request()->user()->hasPermission('jobs.approve') || $groupRole === GroupRole::Owner->value;
         $canManageJob = $canApprove;
-        $canRetry = $canApprove
+        $releaseService = app(BlueprintExecutionReleaseService::class);
+        $governed = $releaseService->governed($job);
+        $canViewEvidence = $governed && $request->user()->hasPermission('governance.evidence.view');
+        if ($canViewEvidence) {
+            $job->load(['executionObservations', 'workerExecutionGrants']);
+        }
+        $canReject = $canApprove;
+        if ($governed) {
+            $independent = (int) $job->requested_by !== (int) $request->user()->id
+                && (int) $job->executionDecision?->actor_id !== (int) $request->user()->id;
+            $canApprove = $independent && $request->user()->hasPermission('jobs.approve');
+            $canReject = $independent && $request->user()->hasPermission('jobs.reject');
+        }
+        $canRelease = $governed && $job->status === JobStatus::PendingRelease && $releaseService->canDecide($job, $request->user());
+        $canRetry = ! $governed && $canApprove
             && $job->status === JobStatus::Failed
             && $job->action === 'create'
             && $job->virtualMachine->status !== 'deleted';
@@ -71,7 +86,7 @@ class ProvisioningJobController extends Controller
 
         // Resume only makes sense when the provider created the VM but
         // a post-provisioning workflow step failed.
-        $canResume = $canApprove
+        $canResume = ! $governed && $canApprove
             && $job->status === JobStatus::Failed
             && $job->action === 'create'
             && filled($job->virtualMachine->external_id)
@@ -91,8 +106,39 @@ class ProvisioningJobController extends Controller
         return view('jobs.show', compact(
             'job', 'canApprove', 'canManageJob', 'canRetry', 'canEditParameters',
             'canCancel', 'canReconcile', 'canResume', 'canCompensate', 'compensableResources',
-            'returnToWorkflow',
+            'returnToWorkflow', 'governed', 'canRelease', 'canReject', 'canViewEvidence',
         ));
+    }
+
+    public function executionDecision(Request $request, ProvisioningJob $job, string $decision, BlueprintExecutionReleaseService $release)
+    {
+        $token = $request->attributes->get('api_token');
+        abort_if($token && ! $token->hasPermission('blueprints.execute'), 403);
+        $data = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $entry = $release->decide($job, $request->user(), $decision, $data['comment'] ?? null);
+
+        return $request->expectsJson() || $request->is('api/*')
+            ? response()->json(['id' => $entry->id, 'decision' => $entry->decision])
+            : back()->with('success', 'Blueprint execution '.$decision.'.');
+    }
+
+    public function evidence(Request $request, ProvisioningJob $job, \App\Services\BlueprintExecutionEvidenceService $evidence)
+    {
+        $this->authorize('view', $job->virtualMachine);
+        $token = $request->attributes->get('api_token');
+        abort_unless($request->user()->hasPermission('governance.evidence.view') && (! $token || $token->hasPermission('governance.evidence.view')), 403);
+        $export = $request->routeIs('jobs.evidence.export') || $request->is('api/jobs/*/evidence/export');
+        if ($export) {
+            abort_unless($request->user()->hasPermission('governance.evidence.export') && (! $token || $token->hasPermission('governance.evidence.export')), 403);
+        }
+        abort_unless(app(BlueprintExecutionReleaseService::class)->governed($job), 404, 'No governed Blueprint execution is recorded for this job.');
+        Audit::record($export ? 'blueprint.evidence_exported' : 'blueprint.evidence_viewed', $job);
+        $response = response()->json($evidence->manifest($job));
+        if ($export) {
+            $response->headers->set('Content-Disposition', 'attachment; filename="blueprint-evidence-'.$job->id.'.json"');
+        }
+
+        return $response;
     }
 
     public function cancel(
@@ -256,21 +302,33 @@ class ProvisioningJobController extends Controller
             $request->user()->hasPermission('jobs.approve') || $group->roleFor($request->user()) === GroupRole::Owner->value,
             403
         );
+        $release = app(BlueprintExecutionReleaseService::class);
+        $governed = $release->governed($job);
+        $data = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        if (! $governed) {
+            $release->verifyReleased($job);
+        }
+        if ($governed) {
+            $this->authorize('view', $job->virtualMachine);
+            abort_unless($request->user()->hasPermission('jobs.approve'), 403);
+            abort_if((int) $job->requested_by === (int) $request->user()->id || (int) $job->executionDecision?->actor_id === (int) $request->user()->id, 403, 'An independent approver is required.');
+        }
         if ($job->automationStepRun) {
-            $run = $workflowApprovals->approve($job->automationStepRun, $request->user());
+            $run = $workflowApprovals->approve($job->automationStepRun, $request->user(), $data['comment'] ?? null);
 
             return redirect()
                 ->route('workflows.runs.show', $run)
-                ->with('success', 'Workflow step approved and execution resumed.');
+                ->with('success', $governed ? 'Workflow step approved and awaiting independent operator release.' : 'Workflow step approved and execution resumed.');
         }
 
         $iacStep = $job->workflowRun?->steps()->where('step_type', 'opentofu')
             ->where('status', 'waiting_approval')->first();
         if ($iacStep) {
+            abort_if($governed && ! $request->user()->hasPermission('iac.apply'), 403);
             $deployment = $iacStep->iacDeployment()->firstOrFail();
             $plan = $deployment->runs()->where('operation', 'plan')->where('approval_status', 'awaiting_approval')
                 ->latest('created_at')->firstOrFail();
-            $outcome = $iacManager->approve($deployment, $plan, $request->user());
+            $outcome = $iacManager->approve($deployment, $plan, $request->user(), comment: $data['comment'] ?? null);
             abort_if(! $outcome['ok'], 409, $outcome['message'] ?? 'The OpenTofu plan cannot be approved.');
             $job->update([
                 'status' => JobStatus::Running,
@@ -288,9 +346,23 @@ class ProvisioningJobController extends Controller
             Audit::record('blueprint.iac_plan_approved', $job, null, [
                 'deployment_id' => $deployment->id,
                 'plan_id' => $plan->id,
+                'comment' => $data['comment'] ?? null,
             ]);
 
             return back()->with('success', 'OpenTofu plan approved. The exact saved plan has been queued for apply.');
+        }
+
+        if ($governed) {
+            DB::transaction(function () use ($job, $request, $data) {
+                $locked = ProvisioningJob::query()->lockForUpdate()->findOrFail($job->id);
+                abort_unless($locked->status === JobStatus::PendingApproval, 409);
+                $locked->update(['status' => JobStatus::PendingRelease, 'approved_by' => $request->user()->id, 'approved_at' => now()]);
+                app(BlueprintExecutionReleaseService::class)->recordOperationalDecision($locked, $request->user(), 'approved', $data['comment'] ?? null);
+                $locked->events()->create(['phase' => 'approval', 'message' => 'Operational request approved by '.$request->user()->name.'. Awaiting operator release.', 'progress' => 10, 'context' => ['comment' => $data['comment'] ?? null], 'created_at' => now()]);
+                Audit::record('job.approved', $locked, null, ['comment' => $data['comment'] ?? null]);
+            });
+
+            return back()->with('success', 'Build approved and awaiting operator release.');
         }
 
         $job->update([
@@ -322,12 +394,14 @@ class ProvisioningJobController extends Controller
         $job->load(['virtualMachine.group.members', 'automationStepRun']);
         abort_unless($job->status === JobStatus::PendingApproval, 409);
         $group = $job->virtualMachine->group;
-        abort_unless(
-            $request->user()->hasPermission('jobs.approve') || $group->roleFor($request->user()) === GroupRole::Owner->value,
-            403
-        );
-
-        $data = $request->validate(['reason' => ['required', 'string', 'max:1000']]);
+        $governed = app(BlueprintExecutionReleaseService::class)->governed($job);
+        if ($governed) {
+            abort_unless(app(BlueprintExecutionReleaseService::class)->canOperationalDecide($job, $request->user(), 'jobs.reject'), 403, 'An independent approver is required.');
+        } else {
+            abort_unless($request->user()->hasPermission('jobs.approve') || $group->roleFor($request->user()) === GroupRole::Owner->value, 403);
+        }
+        $data = $request->validate(['reason' => [$governed ? 'nullable' : 'required', 'string', 'max:1000']]);
+        $data['reason'] = filled($data['reason'] ?? null) ? $data['reason'] : 'Declined by '.$request->user()->name.'.';
         if ($job->automationStepRun) {
             $run = $workflowApprovals->reject($job->automationStepRun, $request->user(), $data['reason']);
 
@@ -343,16 +417,23 @@ class ProvisioningJobController extends Controller
                 ->latest('created_at')->firstOrFail();
             $outcome = $iacManager->reject($deployment, $plan, $request->user(), $data['reason']);
             abort_if(! $outcome['ok'], 409, $outcome['message'] ?? 'The OpenTofu plan cannot be rejected.');
+            $automationWorkflows->advanceForJob($job->id);
 
             return back()->with('success', 'OpenTofu plan rejected. No infrastructure changes were made.');
         }
+        DB::transaction(function () use ($job, $request, $data, $governed) {
+        $job = ProvisioningJob::query()->lockForUpdate()->findOrFail($job->id);
+        abort_unless($job->status === JobStatus::PendingApproval, 409);
         $job->update([
             'status' => JobStatus::Rejected,
             'approved_by' => $request->user()->id,
             'finished_at' => now(),
             'error' => $data['reason'],
         ]);
-        $job->virtualMachine->update(['status' => 'rejected']);
+        if (! $governed || $job->action === 'create') {
+            $job->virtualMachine->update(['status' => 'rejected']);
+        }
+        app(BlueprintExecutionReleaseService::class)->recordOperationalDecision($job, $request->user(), 'declined', $data['reason']);
         $job->events()->create([
             'level' => 'warning',
             'phase' => 'approval',
@@ -361,6 +442,7 @@ class ProvisioningJobController extends Controller
             'created_at' => now(),
         ]);
         Audit::record('job.rejected', $job, null, $data);
+        });
         $automationWorkflows->advanceForJob($job->id);
 
         return back()->with('success', 'Build request rejected.');
@@ -368,6 +450,7 @@ class ProvisioningJobController extends Controller
 
     public function retry(Request $request, ProvisioningJob $job, BuildPreflight $preflight, IdempotencyService $idempotency)
     {
+        abort_if(app(BlueprintExecutionReleaseService::class)->governed($job), 409, 'Submit a new governed request for retry.');
         $job->load('virtualMachine.cloudAccount', 'virtualMachine.group.members', 'requestSnapshot');
         abort_unless($job->status === JobStatus::Failed, 409, 'Only failed jobs can be retried.');
         abort_if($job->virtualMachine->status === 'deleted', 409, 'A VM deleted outside IntelliconOps cannot be retried from its previous workflow. Submit a new build request instead.');
@@ -430,6 +513,7 @@ class ProvisioningJobController extends Controller
 
     public function resume(Request $request, ProvisioningJob $job)
     {
+        abort_if(app(BlueprintExecutionReleaseService::class)->governed($job), 409, 'A new execution release is required to resume a governed job.');
         $job->load(['virtualMachine.group.members', 'workflowRun']);
         abort_unless($job->status === JobStatus::Failed, 409, 'Only failed jobs can be resumed.');
         abort_if($job->virtualMachine->status === 'deleted', 409, 'A workflow cannot resume after its Azure VM has been deleted. Submit a new build request instead.');
@@ -474,6 +558,7 @@ class ProvisioningJobController extends Controller
 
     public function updateParameters(Request $request, ProvisioningJob $job, VmSizeCatalog $sizeCatalog)
     {
+        abort_if(app(BlueprintExecutionReleaseService::class)->governed($job), 409, 'Governed request parameters are frozen. Submit a new request.');
         $job->load('virtualMachine.group.members');
         abort_unless($job->status === JobStatus::Failed && $job->action === 'create', 409, 'Only failed build jobs can be amended.');
 

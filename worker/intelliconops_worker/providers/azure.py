@@ -805,6 +805,20 @@ class AzureProvider(CloudProvider):
                 "error": f"Failed to fetch VM state: {exc}",
             }
 
+        # A name may have been reused or a request may reference the wrong
+        # subscription. Bind the observation to the actual provider identity.
+        actual_id = getattr(vm, "id", None)
+        if not isinstance(actual_id, str) or actual_id.casefold() != request.external_id.casefold():
+            return {
+                "ok": False,
+                "external_id": request.external_id,
+                "vm_name": request.vm_name,
+                "drift_status": "unknown",
+                "observed_state": {},
+                "drifted_fields": [],
+                "error": "The observed resource does not match the requested VM identity.",
+            }
+
         # Build observed state from the live Azure VM
         observed: dict[str, Any] = {
             "name": vm.name,
@@ -869,7 +883,8 @@ class AzureProvider(CloudProvider):
 
         return {
             "ok": True,
-            "external_id": request.external_id,
+            "external_id": actual_id,
+            "identity_verified": True,
             "vm_name": request.vm_name,
             "drift_status": drift_status,
             "observed_state": observed,

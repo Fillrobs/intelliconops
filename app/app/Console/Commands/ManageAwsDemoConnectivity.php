@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Enums\ConnectivityMode;
 use App\Models\CloudAccount;
 use App\Services\ConnectivityProvisioner;
+use App\Services\WorkerExecutionGrantService;
 use App\Support\Audit;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\PendingRequest;
@@ -241,9 +242,11 @@ class ManageAwsDemoConnectivity extends Command
 
         $interface = $account->connectivity_state['wg_interface'] ?? 'wg'.$account->id;
         try {
-            $this->worker()
-                ->withQueryParameters(['interface' => $interface])
-                ->post(config('services.intelliconops_worker.url').'/v1/wireguard/down');
+            app(WorkerExecutionGrantService::class)->post(
+                $this->worker()->withQueryParameters(['interface' => $interface]),
+                '/v1/wireguard/down',
+                [],
+            );
         } catch (\Throwable $exception) {
             $this->warn('The router stopped, but the worker tunnel could not be lowered: '.$exception->getMessage());
         }
@@ -279,10 +282,11 @@ class ManageAwsDemoConnectivity extends Command
 
         $interface = $account->connectivity_state['wg_interface'] ?? 'wg'.$account->id;
         try {
-            $this->worker()
-                ->withQueryParameters(['interface' => $interface, 'remove_config' => 'true'])
-                ->post(config('services.intelliconops_worker.url').'/v1/wireguard/down')
-                ->throw();
+            app(WorkerExecutionGrantService::class)->post(
+                $this->worker()->withQueryParameters(['interface' => $interface, 'remove_config' => 'true']),
+                '/v1/wireguard/down',
+                [],
+            )->throw();
         } catch (\Throwable $exception) {
             $this->warn('Cloud resources were removed, but the worker tunnel config could not be cleared automatically: '.$exception->getMessage());
 
@@ -323,8 +327,9 @@ class ManageAwsDemoConnectivity extends Command
     private function executeAws(CloudAccount $account, string $command, int $timeout = 3600): array
     {
         $settings = $account->settings;
-        $response = $this->worker()->timeout($timeout + 30)->post(
-            config('services.intelliconops_worker.url').'/v1/cli/execute',
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->worker()->timeout($timeout + 30),
+            '/v1/cli/execute',
             [
                 'command' => $command,
                 'provider' => 'aws',
@@ -368,10 +373,14 @@ class ManageAwsDemoConnectivity extends Command
 
         $interface = 'wg'.$account->id;
         $config = trim($matches[1]);
-        $response = $this->worker()->timeout(120)->post(config('services.intelliconops_worker.url').'/v1/wireguard/up', [
-            'config' => $config,
-            'interface' => $interface,
-        ]);
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->worker()->timeout(120),
+            '/v1/wireguard/up',
+            [
+                'config' => $config,
+                'interface' => $interface,
+            ],
+        );
         if ($response->failed() || ! $response->json('success')) {
             $this->error('The worker rejected the captured WireGuard configuration: '.($response->json('error') ?? $response->body()));
 

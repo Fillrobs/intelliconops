@@ -1,0 +1,12 @@
+name: intelliconops-wiki
+
+services:
+  wiki:
+    image: ${WIKI_IMAGE:?WIKI_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${WIKI_PORT:-8203}:8080"

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\CommandTemplate;
 use App\Models\VirtualMachine;
 use App\Services\AzureRemoteConsole;
+use App\Services\WorkerExecutionGrantService;
 use App\Support\Audit;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -13,6 +14,27 @@ use Throwable;
 
 class VmConsoleController extends Controller
 {
+    public function grant(Request $request, VirtualMachine $virtualMachine, WorkerExecutionGrantService $grants): JsonResponse
+    {
+        $this->authorize('manage', $virtualMachine);
+        abort_unless($request->user()->hasPermission('console.use'), 403);
+        abort_unless($virtualMachine->status === 'running'
+            && filled($virtualMachine->private_ip)
+            && in_array($virtualMachine->provider, ['azure', 'aws', 'gcp'], true), 409, 'The VM is not eligible for the SSH console.');
+        $body = $virtualMachine->private_ip."\n".$virtualMachine->provider;
+        [$grant, $token] = $grants->issue('/v1/console/ws', $body, null);
+        Audit::record('vm.console_grant_issued', $virtualMachine, null, [
+            'grant_id' => $grant->id,
+            'endpoint' => '/v1/console/ws',
+            'expires_at' => $grant->expires_at?->toIso8601String(),
+        ]);
+
+        return response()->json([
+            'grant' => $token,
+            'expires_at' => $grant->expires_at->toIso8601String(),
+        ])->header('Cache-Control', 'no-store');
+    }
+
     public function __invoke(
         Request $request,
         VirtualMachine $virtualMachine,

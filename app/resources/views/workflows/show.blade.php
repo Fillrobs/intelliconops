@@ -8,7 +8,7 @@
         'succeeded' => 'success',
         'failed', 'cancelled' => 'danger',
         'running' => 'primary',
-        'waiting_approval', 'retry_wait' => 'warning',
+        'waiting_approval', 'waiting_release', 'retry_wait' => 'warning',
         default => 'secondary',
     };
 @endphp
@@ -145,6 +145,12 @@
                                                 <input type="hidden" name="target_set[{{ $role }}][provision][module_key]" value="{{ $provision['module_key'] }}">
                                                 <input type="hidden" name="target_set[{{ $role }}][provision][module_version]" value="{{ $provision['module_version'] }}">
                                                 <input type="hidden" name="target_set[{{ $role }}][provision][cloud_account_id]" value="{{ $provision['cloud_account_id'] }}">
+                                                @if(isset($provision['vm_group_id']))
+                                                    <input type="hidden" name="target_set[{{ $role }}][provision][vm_group_id]" value="{{ $provision['vm_group_id'] }}">
+                                                @endif
+                                                @if(isset($provision['blueprint_version_id']))
+                                                    <input type="hidden" name="target_set[{{ $role }}][provision][blueprint_version_id]" value="{{ $provision['blueprint_version_id'] }}">
+                                                @endif
                                                 @foreach($provision['inputs'] ?? [] as $inputKey => $inputValue)
                                                     <input type="hidden" name="target_set[{{ $role }}][provision][inputs][{{ $inputKey }}]" value="{{ is_scalar($inputValue) ? $inputValue : json_encode($inputValue) }}">
                                                 @endforeach

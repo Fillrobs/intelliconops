@@ -15,11 +15,13 @@ class AzureRemoteConsole
         $account = $virtualMachine->cloudAccount;
         $ctx = app(TraceContext::class);
 
-        $response = Http::withToken(config('services.intelliconops_worker.token'))
+        $response = app(WorkerExecutionGrantService::class)->post(
+            Http::withToken(config('services.intelliconops_worker.token'))
             ->acceptJson()
             ->withHeaders($ctx->propagationHeaders())
-            ->timeout(55)
-            ->post(config('services.intelliconops_worker.url').'/v1/vms/run-command', [
+            ->timeout(55),
+            '/v1/vms/run-command',
+            [
                 'provider' => 'azure',
                 'credentials' => [
                     'tenant_id' => $account->tenant_id,
@@ -30,7 +32,8 @@ class AzureRemoteConsole
                 'resource_group' => $virtualMachine->resource_group_name,
                 'vm_name' => $virtualMachine->name,
                 'command' => $command,
-            ]);
+            ],
+        );
 
         if ($response->failed()) {
             $detail = $response->json('detail');

@@ -8,6 +8,7 @@ use App\Models\AutomationStepRun;
 use App\Models\AutomationWorkflow;
 use App\Models\AutomationWorkflowVersion;
 use App\Models\CloudAccount;
+use App\Models\ProvisioningJob;
 use App\Models\VirtualMachine;
 use App\Models\VmGroup;
 use App\Services\AutomationWorkflowApprovalService;
@@ -158,13 +159,25 @@ class AutomationWorkflowController extends Controller
             fn (AutomationStepRun $stepRun) => $stepRun->status === AutomationStepRun::WAITING_APPROVAL,
         );
         $canManage = Gate::forUser($request->user())->allows('manage', $run->virtualMachine);
+        $targetProvisioningJobIds = collect($run->context['provisioning']['jobs'] ?? [])
+            ->flatten()
+            ->map(fn ($id) => (int) $id)
+            ->filter()
+            ->all();
+        $targetProvisioningJobs = ProvisioningJob::query()
+            ->with(['virtualMachine', 'requestSnapshot.blueprintVersion'])
+            ->whereIn('id', $targetProvisioningJobIds)
+            ->orderBy('id')
+            ->get();
 
         return view('workflows.run', [
             'run' => $run,
+            'targetProvisioningJobs' => $targetProvisioningJobs,
             'pendingApproval' => $pendingApproval,
             'canDecideApproval' => $pendingApproval
                 ? $approvals->canDecide($request->user(), $pendingApproval)
                 : false,
+            'canRejectApproval' => $pendingApproval ? $approvals->canDecide($request->user(), $pendingApproval, 'jobs.reject') : false,
             'canCancel' => $canManage
                 && ! in_array($run->status, [AutomationRun::SUCCEEDED, AutomationRun::FAILED, AutomationRun::CANCELLED], true),
             'retryableStep' => $canManage ? $run->stepRuns->first(
@@ -174,6 +187,7 @@ class AutomationWorkflowController extends Controller
                 AutomationRun::QUEUED,
                 AutomationRun::RUNNING,
                 AutomationRun::WAITING_APPROVAL,
+                AutomationRun::WAITING_RELEASE,
             ], true),
         ]);
     }
@@ -185,11 +199,13 @@ class AutomationWorkflowController extends Controller
         AutomationWorkflowApprovalService $approvals,
     ): RedirectResponse {
         $this->authorizeStepRun($run, $stepRun);
-        $approvals->approve($stepRun, $request->user());
+        $data = $request->validate(['comment' => ['nullable', 'string', 'max:2000']]);
+        $approvals->approve($stepRun, $request->user(), $data['comment'] ?? null);
+        $waitingRelease = $stepRun->provisioningJob?->fresh()->status === \App\Enums\JobStatus::PendingRelease;
 
         return redirect()
             ->route('workflows.runs.show', $run)
-            ->with('success', 'Step '.($stepRun->sequence + 1).' approved. Workflow execution has resumed.');
+            ->with('success', 'Step '.($stepRun->sequence + 1).' approved. '.($waitingRelease ? 'Awaiting independent operator release.' : 'Workflow execution has resumed.'));
     }
 
     public function reject(
@@ -199,10 +215,9 @@ class AutomationWorkflowController extends Controller
         AutomationWorkflowApprovalService $approvals,
     ): RedirectResponse {
         $this->authorizeStepRun($run, $stepRun);
-        $data = $request->validate([
-            'reason' => ['required', 'string', 'max:1000'],
-        ]);
-        $approvals->reject($stepRun, $request->user(), $data['reason']);
+        $governed = $stepRun->provisioningJob && app(\App\Services\BlueprintExecutionReleaseService::class)->governed($stepRun->provisioningJob);
+        $data = $request->validate(['reason' => [$governed ? 'nullable' : 'required', 'string', 'max:1000']]);
+        $approvals->reject($stepRun, $request->user(), filled($data['reason'] ?? null) ? $data['reason'] : 'Declined by '.$request->user()->name.'.');
 
         return redirect()
             ->route('workflows.runs.show', $run)

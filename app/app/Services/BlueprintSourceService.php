@@ -36,6 +36,10 @@ class BlueprintSourceService
 
     public function fromVersion(BlueprintVersion $version): array
     {
+        if ($version->source_bundle !== null) {
+            return $version->source_bundle;
+        }
+
         $blueprint = $version->blueprint;
 
         return $this->source([

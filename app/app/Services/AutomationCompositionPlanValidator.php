@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\BlueprintVersion;
 use App\Models\CloudAccount;
 use Illuminate\Validation\ValidationException;
 
@@ -418,7 +419,10 @@ class AutomationCompositionPlanValidator
 
             return null;
         }
-        $unknown = array_diff(array_keys($provision), ['module_key', 'module_version', 'cloud_account_id', 'inputs']);
+        $unknown = array_diff(array_keys($provision), [
+            'module_key', 'module_version', 'cloud_account_id', 'vm_group_id',
+            'blueprint_version_id', 'inputs',
+        ]);
         if ($unknown !== []) {
             $errors[] = "Target role '{$role}' provision contains unsupported fields: ".implode(', ', $unknown).'.';
         }
@@ -456,6 +460,12 @@ class AutomationCompositionPlanValidator
             $errors[] = "Target role '{$role}' provision module '{$moduleKey}' does not match the account provider '{$account->provider}'.";
         }
 
+        $blueprintVersionId = $provision['blueprint_version_id'] ?? null;
+        $blueprintSchemaInputs = collect();
+        if (is_int($blueprintVersionId) && $blueprintVersionId > 0) {
+            $schema = BlueprintVersion::find($blueprintVersionId)?->schema ?? [];
+            $blueprintSchemaInputs = collect($schema['properties'] ?? []);
+        }
         $inputs = $provision['inputs'] ?? [];
         if (! is_array($inputs) || array_is_list($inputs)) {
             $errors[] = "Target role '{$role}' provision inputs must be an object.";
@@ -465,6 +475,7 @@ class AutomationCompositionPlanValidator
         $moduleInputs = collect($module['inputs'])->keyBy('name');
         foreach ($moduleInputs as $name => $definition) {
             if (($definition['required'] ?? false)
+                && $blueprintVersionId === null
                 && ! isset($definition['binding'])
                 && $name !== 'name'
                 && ! array_key_exists($name, $inputs)) {
@@ -472,17 +483,35 @@ class AutomationCompositionPlanValidator
             }
         }
         foreach (array_keys($inputs) as $name) {
-            if (! $moduleInputs->has($name)) {
+            if (! $moduleInputs->has($name) && ! $blueprintSchemaInputs->has($name)) {
                 $errors[] = "Target role '{$role}' provision input '{$name}' is not declared by module '{$moduleKey}'.";
             }
         }
 
-        return [
+        $groupId = $provision['vm_group_id'] ?? null;
+        if ($blueprintVersionId !== null && (! is_int($blueprintVersionId) || $blueprintVersionId < 1)) {
+            $errors[] = "Target role '{$role}' provision blueprint_version_id must be a positive integer.";
+            $blueprintVersionId = null;
+        }
+        if ($groupId !== null && (! is_int($groupId) || $groupId < 1)) {
+            $errors[] = "Target role '{$role}' provision vm_group_id must be a positive integer.";
+            $groupId = null;
+        }
+
+        $validated = [
             'module_key' => $moduleKey,
             'module_version' => $moduleVersion,
             'cloud_account_id' => $accountId,
             'inputs' => $this->canonicalize($inputs),
         ];
+        if ($blueprintVersionId !== null) {
+            $validated['blueprint_version_id'] = $blueprintVersionId;
+        }
+        if ($groupId !== null) {
+            $validated['vm_group_id'] = $groupId;
+        }
+
+        return $validated;
     }
 
     /**

@@ -6,6 +6,7 @@ use App\Enums\JobStatus;
 use App\Jobs\Middleware\RestoreTraceContext;
 use App\Models\User;
 use App\Models\WorkflowStep;
+use App\Services\BlueprintExecutionReleaseService;
 use App\Services\IacBlueprintBindingContext;
 use App\Services\IacDeploymentManager;
 use App\Services\WorkflowTemplateResolver;
@@ -60,6 +61,7 @@ class PrepareBlueprintIacPlan implements ShouldBeUnique, ShouldQueue
         }
 
         try {
+            app(BlueprintExecutionReleaseService::class)->verifyReleased($job);
             $definition = $step->definition ?? [];
             $config = $definition['config'] ?? [];
             $requestInputs = $job->requestSnapshot?->request_params ?? [];
@@ -166,6 +168,8 @@ class PrepareBlueprintIacPlan implements ShouldBeUnique, ShouldQueue
                 'progress' => 100,
                 'created_at' => now(),
             ]);
+            app(\App\Services\BlueprintExecutionEvidenceService::class)->captureAfter($job, app(\App\Services\CloudWorker::class));
+            app(\App\Services\AutomationWorkflowRunner::class)->advanceForJob($job->id);
         }
     }
 }

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Enums\JobStatus;
 use App\Jobs\ApplyIacPlan;
+use App\Models\Blueprint;
 use App\Models\CloudAccount;
 use App\Models\IacDeployment;
 use App\Models\IacLock;
@@ -13,7 +14,9 @@ use App\Models\VirtualMachine;
 use App\Support\Audit;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Throwable;
 
 class IacDeploymentManager
@@ -41,6 +44,10 @@ class IacDeploymentManager
 
     public function create(User $user, array $data): IacDeployment
     {
+        if (isset($data['blueprint_id']) && ! isset($data['workflow_step_id'])) {
+            $blueprint = Blueprint::find($data['blueprint_id']);
+            abort_if($blueprint?->governance_required || config('governance.require_approved_versions'), 409, 'Use a governed Blueprint execution to create this deployment.');
+        }
         $account = CloudAccount::findOrFail($data['cloud_account_id']);
         if (in_array($data['module_key'], ['aws/linux_vm', 'azure/linux_vm', 'gcp/linux_vm'], true)) {
             $moduleProvider = str($data['module_key'])->before('/')->toString();
@@ -109,6 +116,8 @@ class IacDeploymentManager
             if (hash_equals($locked->configuration_hash, $configurationHash)) {
                 return $locked;
             }
+            $linkedJob = $locked->workflowStep?->run?->job;
+            abort_if($linkedJob && app(BlueprintExecutionReleaseService::class)->governed($linkedJob), 409, 'Governed deployment inputs are frozen. Submit a new Blueprint execution.');
 
             $locked->runs()->where('operation', 'plan')
                 ->where('approval_status', 'awaiting_approval')
@@ -492,11 +501,22 @@ class IacDeploymentManager
     }
 
     /** @return array{run: IacRun|null, ok: bool, conflict: bool, message: string|null} */
-    public function approve(IacDeployment $deployment, IacRun $planRun, User $user, bool $dispatch = true): array
+    public function approve(IacDeployment $deployment, IacRun $planRun, User $user, bool $dispatch = true, ?string $comment = null): array
     {
-        $outcome = DB::transaction(function () use ($deployment, $planRun, $user, $dispatch) {
+        $outcome = DB::transaction(function () use ($deployment, $planRun, $user, $dispatch, $comment) {
             $lockedDeployment = IacDeployment::whereKey($deployment->id)->lockForUpdate()->firstOrFail();
             $lockedPlan = IacRun::whereKey($planRun->id)->lockForUpdate()->firstOrFail();
+            $linkedJob = $lockedDeployment->workflowStep?->run?->job;
+            if ($linkedJob) {
+                app(BlueprintExecutionReleaseService::class)->verifyReleased($linkedJob);
+            } else {
+                abort_if($lockedDeployment->blueprint_id && (Blueprint::find($lockedDeployment->blueprint_id)?->catalogue_review_required || config('governance.require_approved_versions')), 409, 'Submit a new governed Blueprint execution for this deployment.');
+            }
+            if ($linkedJob && app(BlueprintExecutionReleaseService::class)->governed($linkedJob)) {
+                Gate::forUser($user)->authorize('view', $linkedJob->virtualMachine);
+                abort_unless($user->hasPermission('iac.apply'), 403);
+                abort_if((int) $linkedJob->executionDecision?->actor_id === (int) $user->id || (int) $linkedJob->requested_by === (int) $user->id, 403, 'A separate approver must review the saved plan.');
+            }
             $message = $this->planConflict($lockedDeployment, $lockedPlan, 'awaiting_approval');
             if ($message || $this->hasActiveLock($lockedDeployment)) {
                 return ['run' => null, 'ok' => false, 'conflict' => true, 'message' => $message ?: 'Deployment currently has another infrastructure operation in progress.'];
@@ -507,6 +527,9 @@ class IacDeploymentManager
                 'approved_by' => $user->id,
                 'approved_at' => now(),
             ]);
+            if ($linkedJob) {
+                app(BlueprintExecutionReleaseService::class)->recordOperationalDecision($linkedJob, $user, 'approved', $comment, 'iac_plan', $lockedPlan->id, $lockedPlan->plan_hash);
+            }
             $applyRun = $lockedDeployment->runs()->create([
                 'source_plan_run_id' => $lockedPlan->id,
                 'operation' => 'apply',
@@ -576,6 +599,9 @@ class IacDeploymentManager
                     ->each(fn ($step) => $step->skip('The infrastructure plan was rejected.'));
                 $workflowStep->run->finish('rejected');
                 $job = $workflowStep->run->job;
+                $release = app(BlueprintExecutionReleaseService::class);
+                abort_if($release->governed($job) && ! $release->canOperationalDecide($job, $user, 'jobs.reject'), 403, 'A separate approver must decide this saved plan.');
+                $release->recordOperationalDecision($job, $user, 'declined', $reason, 'iac_plan', $lockedPlan->id, $lockedPlan->plan_hash);
                 $job->update([
                     'status' => JobStatus::Rejected,
                     'approved_by' => $user->id,
@@ -622,6 +648,21 @@ class IacDeploymentManager
         }
 
         try {
+            $linkedJob = $deployment->workflowStep?->run?->job;
+            try {
+                if ($linkedJob) {
+                    app(BlueprintExecutionReleaseService::class)->verifyReleased($linkedJob);
+                } else {
+                    abort_if($deployment->blueprint_id && (Blueprint::find($deployment->blueprint_id)?->catalogue_review_required || config('governance.require_approved_versions')), 409, 'Submit a new governed Blueprint execution for this deployment.');
+                }
+                if ($linkedJob && app(BlueprintExecutionReleaseService::class)->governed($linkedJob)) {
+                    $planDecision = $linkedJob->operationalDecisions()->where('subject_type', 'iac_plan')->where('subject_reference', $planRun->id)->where('decision', 'approved')->first();
+                    abort_unless($planDecision && (int) $planDecision->actor_id === (int) $planRun->approved_by && hash_equals((string) $planDecision->plan_hash, (string) $planRun->plan_hash)
+                        && hash_equals($planDecision->request_checksum, $linkedJob->executionDecision->request_checksum), 409, 'The exact saved plan has no matching governed approval decision.');
+                }
+            } catch (HttpException $exception) {
+                return $this->failApply($applyRun, $deployment, 'BLUEPRINT_RELEASE_INVALID', $exception->getMessage(), false);
+            }
             $message = $this->planConflict(
                 $deployment->fresh(),
                 $planRun->fresh(),
@@ -830,7 +871,8 @@ class IacDeploymentManager
         }
 
         $externalId = $outputs['resource_id'] ?? null;
-        $group = $deployment->cloudAccount->groups()->oldest('id')->first();
+        $group = $deployment->workflowStep?->run?->job?->virtualMachine?->group
+            ?? $deployment->cloudAccount->groups()->oldest('id')->first();
         if (! is_string($externalId) || ! preg_match('/^i-[a-f0-9]{8,17}$/', $externalId) || ! $group) {
             return;
         }
@@ -892,9 +934,10 @@ class IacDeploymentManager
 
         $externalId = $outputs['resource_id'] ?? null;
         $inputs = $deployment->inputs ?? [];
-        $group = $deployment->cloudAccount->groups()
-            ->where('resource_group_name', $inputs['resource_group_name'] ?? '')
-            ->oldest('id')->first()
+        $group = $deployment->workflowStep?->run?->job?->virtualMachine?->group
+            ?? $deployment->cloudAccount->groups()
+                ->where('resource_group_name', $inputs['resource_group_name'] ?? '')
+                ->oldest('id')->first()
             ?? $deployment->cloudAccount->groups()->oldest('id')->first();
         if (! is_string($externalId)
             || ! preg_match('~^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.Compute/virtualMachines/[^/]+$~i', $externalId)
@@ -957,9 +1000,10 @@ class IacDeploymentManager
 
         $externalId = $outputs['resource_id'] ?? null;
         $inputs = $deployment->inputs ?? [];
-        $group = $deployment->cloudAccount->groups()
-            ->where('region', $inputs['region'] ?? '')
-            ->oldest('id')->first()
+        $group = $deployment->workflowStep?->run?->job?->virtualMachine?->group
+            ?? $deployment->cloudAccount->groups()
+                ->where('region', $inputs['region'] ?? '')
+                ->oldest('id')->first()
             ?? $deployment->cloudAccount->groups()->oldest('id')->first();
         if (! is_string($externalId)
             || ! preg_match('~^(?:https://www\.googleapis\.com/compute/v1/)?projects/[^/]+/zones/[^/]+/instances/[^/]+$~', $externalId)

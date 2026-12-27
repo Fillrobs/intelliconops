@@ -1,6 +1,8 @@
 <?php
 
+use App\Http\Controllers\BlueprintChangeReviewController;
 use App\Http\Controllers\BlueprintController;
+use App\Http\Controllers\BlueprintStudioController;
 use App\Http\Controllers\CostDashboardController;
 use App\Http\Controllers\DiscoveryController;
 use App\Http\Controllers\HealthController;
@@ -12,6 +14,7 @@ use App\Http\Controllers\VirtualMachineController;
 use App\Http\Controllers\VmActionController;
 use App\Http\Controllers\VmGroupController;
 use App\Http\Controllers\VmSizeController;
+use App\Http\Controllers\WorkerExecutionGrantController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -24,6 +27,8 @@ use Illuminate\Support\Facades\Route;
 | scoped permissions via request()->attributes->get('api_token').
 |
 */
+
+Route::post('/internal/worker-grants/consume', [WorkerExecutionGrantController::class, 'consume']);
 
 Route::middleware('api_token')->group(function () {
 
@@ -42,10 +47,22 @@ Route::middleware('api_token')->group(function () {
     // ── Jobs ────────────────────────────────────────────────────────────
     Route::get('/jobs', [ProvisioningJobController::class, 'index']);
     Route::get('/jobs/{job}', [ProvisioningJobController::class, 'show']);
+    Route::get('/jobs/{job}/evidence', [ProvisioningJobController::class, 'evidence']);
+    Route::get('/jobs/{job}/evidence/export', [ProvisioningJobController::class, 'evidence']);
+    Route::post('/jobs/{job}/execution/{decision}', [ProvisioningJobController::class, 'executionDecision'])->whereIn('decision', ['released', 'declined']);
 
     // ── Blueprints ──────────────────────────────────────────────────────
     Route::get('/blueprints', [BlueprintController::class, 'index']);
+    Route::get('/blueprint-adoption', [BlueprintChangeReviewController::class, 'adoption']);
+    Route::post('/blueprint-adoption/{version}', [BlueprintChangeReviewController::class, 'submitAdoption']);
     Route::get('/blueprints/{blueprint}', [BlueprintController::class, 'show']);
+    Route::get('/blueprints/{blueprint}/studio/module-source', [BlueprintStudioController::class, 'moduleSource'])->middleware('throttle:30,1');
+    Route::get('/blueprints/{blueprint}/versions/{version}/module-source', [BlueprintStudioController::class, 'versionModuleSource'])->middleware('throttle:30,1');
+    Route::post('/blueprints/{blueprint}/reviews', [BlueprintChangeReviewController::class, 'store']);
+    Route::post('/blueprints/{blueprint}/versions/{version}/revoke', [BlueprintChangeReviewController::class, 'revoke']);
+    Route::get('/blueprint-reviews/{review}', [BlueprintChangeReviewController::class, 'show']);
+    Route::get('/blueprint-reviews/{review}/module-source', [BlueprintChangeReviewController::class, 'moduleSource'])->middleware('throttle:30,1');
+    Route::post('/blueprint-reviews/{review}/{decision}', [BlueprintChangeReviewController::class, 'decide'])->whereIn('decision', ['approved', 'declined', 'withdrawn']);
 
     // ── Discovery ───────────────────────────────────────────────────────
     Route::get('/discovery', [DiscoveryController::class, 'index']);

@@ -168,10 +168,10 @@
                 <span class="small text-secondary"><i class="bi bi-lock-fill me-1"></i>The approved encrypted saved plan—not a regenerated plan—is applied.</span>
                 <div class="d-flex gap-2">
                     @if($latestPlan->approval_status === 'awaiting_approval' && $canPlan)
-                    <form method="post" action="{{ route('opentofu.plans.reject', [$deployment, $latestPlan]) }}">@csrf<button class="btn btn-outline-danger"><i class="bi bi-x-circle me-1"></i>Reject</button></form>
+                    <form method="post" action="{{ route('opentofu.plans.reject', [$deployment, $latestPlan]) }}" class="d-flex flex-wrap gap-2">@csrf<input name="comment" aria-label="Rejection comment (optional)" placeholder="Optional comment" maxlength="2000" class="form-control"><button class="btn btn-outline-danger"><i class="bi bi-x-circle me-1"></i>Reject</button></form>
                     @endif
                     @if($latestPlan->approval_status === 'awaiting_approval' && $latestPlan->plan_expires_at?->isFuture() && $canApply)
-                    <form method="post" action="{{ route('opentofu.plans.approve', [$deployment, $latestPlan]) }}">@csrf<button class="btn btn-success"><i class="bi bi-shield-check me-1"></i>Approve &amp; apply</button></form>
+                    <form method="post" action="{{ route('opentofu.plans.approve', [$deployment, $latestPlan]) }}" class="d-flex flex-wrap gap-2">@csrf<input name="comment" aria-label="Approval comment (optional)" placeholder="Optional comment" maxlength="2000" class="form-control"><button class="btn btn-success"><i class="bi bi-shield-check me-1"></i>Approve &amp; apply</button></form>
                     @elseif($latestPlan->approval_status === 'awaiting_approval')
                     <button class="btn btn-secondary" disabled><i class="bi bi-shield-lock me-1"></i>{{ $latestPlan->plan_expires_at?->isPast() ? 'Plan expired' : 'Apply permission required' }}</button>
                     @endif

@@ -3,11 +3,15 @@
 namespace Tests\Feature;
 
 use App\Enums\GroupRole;
+use App\Enums\JobStatus;
 use App\Jobs\ProvisionAutomationRunTargets;
+use App\Jobs\ProvisionVirtualMachine;
 use App\Models\AutomationRun;
 use App\Models\AutomationWorkflow;
 use App\Models\AutomationWorkflowVersion;
 use App\Models\Blueprint;
+use App\Models\BlueprintChangeReview;
+use App\Models\BlueprintValidationRun;
 use App\Models\BlueprintVersion;
 use App\Models\CloudAccount;
 use App\Models\IacDeployment;
@@ -22,6 +26,7 @@ use App\Services\AutomationWorkflowPublicationService;
 use App\Services\AutomationWorkflowRunner;
 use App\Services\AutomationWorkflowRunService;
 use App\Services\BlueprintWorkflowValidator;
+use App\Services\BlueprintSourceService;
 use App\Services\IacDeploymentManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
@@ -124,6 +129,94 @@ class AutomationWorkflowProvisioningTest extends TestCase
         // Re-entry does not dispatch a second provisioning job.
         app(AutomationWorkflowRunner::class)->advance($run->fresh());
         Queue::assertPushed(ProvisionAutomationRunTargets::class, 1);
+    }
+
+    public function test_governed_target_provisioning_creates_released_blueprint_jobs_without_direct_iac(): void
+    {
+        Queue::fake();
+        [$admin, $version, $vm, $account] = $this->fixture();
+        $component = $version->steps()->sole()->blueprintVersion;
+        $component->blueprint->update(['provider' => 'azure']);
+        $this->approveVersion($component, $admin);
+        $provisioning = $this->provisioningBlueprint($account, $admin);
+        $group = VmGroup::create([
+            'name' => 'Governed target group',
+            'slug' => 'governed-target-group-'.strtolower((string) str()->ulid()),
+            'owner_user_id' => $admin->id,
+            'cloud_account_id' => $account->id,
+            'region' => 'uksouth',
+            'resource_group_name' => 'rg-governed-target',
+        ]);
+        $operator = User::factory()->create([
+            'role_id' => Role::firstOrCreate(
+                ['name' => 'target_provision_operator'],
+                ['label' => 'Target Provision Operator', 'permissions' => ['blueprints.execute', 'jobs.view', 'virtual_machines.create']]
+            )->id,
+        ]);
+        $group->members()->attach($operator, ['role' => GroupRole::Owner->value]);
+        $provisioning->blueprint->groupAccesses()->create([
+            'vm_group_id' => $group->id,
+            'allowed_roles' => [GroupRole::Owner->value],
+        ]);
+        $component->blueprint->groupAccesses()->create([
+            'vm_group_id' => $group->id,
+            'allowed_roles' => [GroupRole::Owner->value],
+        ]);
+        $spec = $this->spec($account);
+        $spec['count'] = 1;
+        $spec['blueprint_version_id'] = $provisioning->id;
+        $spec['vm_group_id'] = $group->id;
+        $version = $version->fresh(['workflow', 'steps.blueprintVersion.blueprint']);
+        try {
+            app(AutomationWorkflowRunner::class)->start(
+                $version,
+                $vm,
+                ['service_name' => 'apache2'],
+                $admin,
+                ['web' => ['provision' => $this->spec($account)]],
+            );
+            $this->fail('Expected governed target provisioning without pinned authority to be rejected.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString(
+                'requires blueprint_version_id and vm_group_id',
+                $this->messages($exception),
+            );
+        }
+
+        $run = app(AutomationWorkflowRunner::class)->start(
+            $version,
+            $vm,
+            ['service_name' => 'apache2'],
+            $admin,
+            ['web' => ['provision' => $spec]],
+        );
+        app(AutomationTargetSetProvisioner::class)->provision($run->fresh());
+
+        $job = ProvisioningJob::query()->sole();
+        $this->assertSame(JobStatus::PendingRelease, $job->status);
+        $this->assertSame($provisioning->id, $job->requestSnapshot->blueprint_version_id);
+        $this->assertSame($run->id, $job->request['automation_run_id']);
+        $this->assertNotNull($job->requestSnapshot->workflow_definition['steps'][0]['config']['module_source_checksum']);
+        $this->assertSame('pending', $run->stepRuns()->sole()->status);
+        Queue::assertNotPushed(ProvisionVirtualMachine::class);
+
+        $this->actingAs($operator)->postJson(route('jobs.execution.decision', [$job, 'released']))
+            ->assertOk();
+        Queue::assertPushed(ProvisionVirtualMachine::class, 1);
+        $this->assertSame(JobStatus::Queued, $job->fresh()->status);
+
+        $job->virtualMachine->update([
+            'status' => 'running',
+            'external_id' => 'azure://governed-target-01',
+            'private_ip' => '192.0.2.81',
+        ]);
+        $job->update(['status' => JobStatus::Succeeded, 'finished_at' => now()]);
+        $advanced = app(AutomationWorkflowRunner::class)->advanceForJob($job->fresh());
+        $this->assertNull($advanced->provisioning_specs);
+        $this->assertSame([$job->virtual_machine_id], $advanced->target_set['web']);
+        $componentJob = ProvisioningJob::query()->whereKeyNot($job->id)->sole();
+        $this->assertSame('blueprint.execute', $componentJob->action);
+        $this->assertSame(JobStatus::PendingRelease, $componentJob->status);
     }
 
     public function test_provisioning_binds_new_vms_into_the_target_set_and_advances_the_fan_out(): void
@@ -480,6 +573,101 @@ class AutomationWorkflowProvisioningTest extends TestCase
             'created_by' => $user->id,
             'published_at' => now(),
         ]);
+    }
+
+    private function approveVersion(BlueprintVersion $version, User $author): BlueprintVersion
+    {
+        $source = app(BlueprintSourceService::class)->fromVersion($version);
+        $checksum = app(BlueprintSourceService::class)->checksum($source);
+        $validation = BlueprintValidationRun::create([
+            'blueprint_id' => $version->blueprint_id,
+            'blueprint_revision' => 1,
+            'bundle_checksum' => $checksum,
+            'requested_by' => $author->id,
+            'status' => 'passed',
+            'checks' => [['key' => 'test', 'name' => 'Test approval', 'status' => 'pass']],
+            'finished_at' => now(),
+        ]);
+        $review = BlueprintChangeReview::create([
+            'blueprint_id' => $version->blueprint_id,
+            'validation_run_id' => $validation->id,
+            'version' => $version->version,
+            'revision' => 1,
+            'bundle_checksum' => $checksum,
+            'source_bundle' => $source,
+            'contributor_ids' => [$author->id],
+            'submitted_by' => $author->id,
+            'status' => BlueprintChangeReview::APPROVED,
+        ]);
+        $version->update([
+            'source_bundle' => $source,
+            'bundle_checksum' => $checksum,
+            'approved_review_id' => $review->id,
+        ]);
+        $version->blueprint->update(['catalogue_review_required' => true, 'governance_required' => true]);
+
+        return $version->fresh(['blueprint', 'approvedReview']);
+    }
+
+    private function provisioningBlueprint(CloudAccount $account, User $author): BlueprintVersion
+    {
+        $moduleChecksum = str_repeat('a', 64);
+        $workflow = app(BlueprintWorkflowValidator::class)->validate([
+            'version' => 1,
+            'steps' => [[
+                'key' => 'create_target',
+                'name' => 'Create governed target',
+                'type' => 'opentofu',
+                'timeout_seconds' => 900,
+                'retries' => 0,
+                'on_failure' => 'fail',
+                'config' => [
+                    'module_key' => 'azure/linux_vm',
+                    'module_version' => '1.0.0',
+                    'module_source_checksum' => $moduleChecksum,
+                    'inputs' => [
+                        'region' => '{{ inputs.region }}',
+                        'resource_group_name' => '{{ inputs.resource_group_name }}',
+                        'name' => '{{ inputs.name }}',
+                        'size' => '{{ inputs.size }}',
+                        'image' => '{{ inputs.image }}',
+                        'subnet_id' => '{{ inputs.subnet_id }}',
+                        'ssh_key_reference' => 'platform-automation',
+                    ],
+                ],
+            ]],
+        ]);
+        $blueprint = Blueprint::create([
+            'name' => 'governed-target-'.strtolower((string) str()->ulid()),
+            'label' => 'Governed target',
+            'category' => 'Compute',
+            'version' => '1.0.0',
+            'status' => 'published',
+            'provider' => $account->provider,
+            'schema' => $this->schema([
+                'name' => ['type' => 'string'],
+                'region' => ['type' => 'string'],
+                'resource_group_name' => ['type' => 'string'],
+                'size' => ['type' => 'string'],
+                'image' => ['type' => 'string'],
+                'subnet_id' => ['type' => 'string'],
+            ], ['name', 'region', 'resource_group_name', 'size', 'image', 'subnet_id']),
+            'defaults' => [],
+            'workflow_definition' => $workflow,
+        ]);
+        $version = $blueprint->versions()->create([
+            'version' => '1.0.0',
+            'status' => 'published',
+            'schema' => $blueprint->schema,
+            'defaults' => [],
+            'output_schema' => $this->schema(['resource_id' => ['type' => 'string']]),
+            'workflow_definition' => $workflow,
+            'workflow_checksum' => app(BlueprintWorkflowValidator::class)->checksum($workflow),
+            'created_by' => $author->id,
+            'published_at' => now(),
+        ]);
+
+        return $this->approveVersion($version, $author);
     }
 
     private function schema(array $properties, array $required = []): array

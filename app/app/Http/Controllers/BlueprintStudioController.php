@@ -10,7 +10,10 @@ use App\Services\BlueprintDefinitionValidator;
 use App\Services\BlueprintDraftAssistant;
 use App\Services\BlueprintSourceRedactor;
 use App\Services\BlueprintSourceService;
+use App\Services\BlueprintIacProjectionService;
 use App\Services\BlueprintStudioValidationService;
+use App\Services\IacModuleCatalog;
+use App\Services\IacModuleSourceService;
 use App\Support\Audit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -19,11 +22,38 @@ use Illuminate\Validation\ValidationException;
 
 class BlueprintStudioController extends Controller
 {
-    public function show(Request $request, Blueprint $blueprint, BlueprintSourceService $sources, BlueprintDraftAssistant $assistant, BlueprintCatalogueAccess $catalogueAccess)
+    public function moduleSource(Request $request, Blueprint $blueprint, BlueprintSourceService $sources, IacModuleSourceService $modules)
+    {
+        $this->requireProjectionPermission($request);
+        $data = $request->validate(['module_key' => ['required', 'string', 'max:128'], 'module_version' => ['required', 'string', 'max:32']]);
+        $version = $blueprint->status === 'draft' ? null : $blueprint->currentVersion;
+        $spec = ($version?->source_bundle !== null ? $sources->fromVersion($version) : $sources->fromBlueprint($blueprint))['spec'];
+        app(IacModuleCatalog::class)->validateSelection($data['module_key'], $data['module_version'], $spec['provider']);
+        $editable = $blueprint->status === 'draft' && $this->can($request, 'blueprints.author') && ! $blueprint->hasPendingReview();
+        $expected = null;
+        if (! $editable) {
+            $step = collect(IacModuleSourceService::moduleSteps($spec))->first(fn ($step) => $step['config']['module_key'] === $data['module_key'] && $step['config']['module_version'] === $data['module_version']);
+            $expected = $step['config']['module_source_checksum'] ?? null;
+            abort_unless(IacModuleSourceService::validChecksum($expected), 409, 'Historical module bytes were not pinned for this version.');
+        }
+        try {
+            return response()->json($modules->read($data['module_key'], $data['module_version'], $expected))->header('Cache-Control', 'no-store');
+        } catch (\RuntimeException $exception) {
+            abort(409, $exception->getMessage());
+        }
+    }
+
+    public function show(Request $request, Blueprint $blueprint, BlueprintSourceService $sources, BlueprintDraftAssistant $assistant, BlueprintCatalogueAccess $catalogueAccess, BlueprintIacProjectionService $iacProjection)
     {
         $blueprint->load(['versions.creator', 'validationRuns.requester']);
-        $source = $sources->fromBlueprint($blueprint);
+        $version = $blueprint->status === 'draft' ? null : $blueprint->currentVersion;
+        $source = $version?->source_bundle !== null ? $sources->fromVersion($version) : $sources->fromBlueprint($blueprint);
+        $spec = $source['spec'];
+        $openTofuProjection = $version
+            ? $iacProjection->forVersion($version, $source)
+            : $iacProjection->forDraft($blueprint, $source);
         $baseSource = $this->baseSource($blueprint, $sources);
+        $pendingReview = $blueprint->changeReviews()->where('status', 'pending')->first();
         $canInspectAiRequests = $this->can($request, 'blueprints.author');
         $aiGenerations = collect();
         if ($canInspectAiRequests) {
@@ -39,26 +69,59 @@ class BlueprintStudioController extends Controller
                     'surface' => 'blueprint_studio',
                 ]);
             }
+
         }
 
         return view('blueprints.studio', [
             'blueprint' => $blueprint,
             'source' => $source,
             'sourceJson' => $sources->pretty($source),
-            'schemaJson' => $sources->pretty($blueprint->schema ?? []),
-            'outputSchemaJson' => $sources->pretty($blueprint->output_schema ?? app(BlueprintDefinitionValidator::class)->emptyOutputSchema()),
-            'defaultsJson' => $sources->prettyObject($blueprint->defaults),
-            'uiHintsJson' => $sources->prettyObject($blueprint->ui_hints),
-            'workflowJson' => $sources->pretty($blueprint->workflow_definition ?? ['version' => 1, 'steps' => []]),
-            'maintenanceJson' => $sources->pretty($blueprint->maintenance_actions ?? []),
+            'schemaJson' => $sources->pretty($spec['schema']),
+            'outputSchemaJson' => $sources->pretty($spec['output_schema']),
+            'defaultsJson' => $sources->prettyObject($spec['defaults']),
+            'uiHintsJson' => $sources->prettyObject($spec['ui_hints']),
+            'workflowJson' => $sources->pretty($spec['workflow_definition'] ?? ['version' => 1, 'steps' => []]),
+            'maintenanceJson' => $sources->pretty($spec['maintenance_actions']),
             'changes' => $baseSource ? $sources->changes($baseSource, $source) : [],
-            'canManage' => $this->can($request, 'blueprints.author'),
+            'canManage' => $this->can($request, 'blueprints.author') && ! $pendingReview,
+            'canSubmit' => $this->can($request, 'blueprints.author') && $this->can($request, 'blueprints.submit') && ! $pendingReview,
+            'canValidate' => $this->can($request, 'blueprints.validate') && ! $pendingReview,
+            'pendingReview' => $pendingReview,
+            'latestReview' => $blueprint->changeReviews()->first(),
+            'sourceChecksum' => $sources->checksum($source),
+            'iacModules' => app(IacModuleCatalog::class)->retrieve($blueprint->provider)->values(),
             'canPublish' => $this->can($request, 'blueprints.publish'),
             'eligibleCatalogueGroups' => $catalogueAccess->eligibleGroups($blueprint, $request->user()),
             'authoring' => $assistant->configuration(),
             'canInspectAiRequests' => $canInspectAiRequests,
             'aiGenerations' => $aiGenerations,
+            'openTofuProjection' => $openTofuProjection,
+            'latestValidation' => $blueprint->validationRuns->first(),
         ]);
+    }
+
+    public function versionModuleSource(Request $request, Blueprint $blueprint, string $version, BlueprintSourceService $sources, IacModuleSourceService $modules)
+    {
+        $this->requireProjectionPermission($request);
+        $snapshot = $blueprint->versions()->where('version', $version)->firstOrFail();
+        $snapshot->setRelation('blueprint', $blueprint);
+        $spec = $sources->fromVersion($snapshot)['spec'];
+        $data = $request->validate([
+            'module_key' => ['required', 'string', 'max:128'],
+            'module_version' => ['required', 'string', 'max:32'],
+        ]);
+        app(IacModuleCatalog::class)->validateSelection($data['module_key'], $data['module_version'], $spec['provider']);
+        $step = collect(IacModuleSourceService::moduleSteps($spec))->first(fn ($step) =>
+            $step['config']['module_key'] === $data['module_key']
+            && $step['config']['module_version'] === $data['module_version']);
+        $expected = $step['config']['module_source_checksum'] ?? null;
+        abort_unless(IacModuleSourceService::validChecksum($expected), 409, 'Historical module bytes were not pinned for this version.');
+        try {
+            return response()->json($modules->read($data['module_key'], $data['module_version'], $expected))
+                ->header('Cache-Control', 'no-store');
+        } catch (\RuntimeException $exception) {
+            abort(409, $exception->getMessage());
+        }
     }
 
     public function update(Request $request, Blueprint $blueprint, BlueprintSourceService $sources)
@@ -88,12 +151,14 @@ class BlueprintStudioController extends Controller
 
         DB::transaction(function () use ($blueprint, $data, $validated, $request, $sources) {
             $locked = Blueprint::query()->lockForUpdate()->findOrFail($blueprint->id);
+            abort_unless($locked->status === 'draft' && ! $locked->hasPendingReview(), 409, 'Withdraw the pending review before editing.');
             if ((int) $locked->revision !== (int) $data['revision']) {
                 throw ValidationException::withMessages([
                     'revision' => 'This draft was changed by another editor. Reload Studio before applying your changes.',
                 ]);
             }
             $beforeChecksum = $sources->checksum($sources->fromBlueprint($locked));
+            $locked->recordDraftContributor($request->user()->id);
             $locked->fill([
                 'label' => $data['label'],
                 'category' => $data['category'],
@@ -131,6 +196,7 @@ class BlueprintStudioController extends Controller
     {
         abort_unless($this->can($request, 'blueprints.validate'), 403);
         abort_unless($blueprint->status === 'draft', 409, 'Only an editable draft can receive a publication validation run.');
+        abort_if($blueprint->hasPendingReview(), 409, 'Withdraw the pending review before validating again.');
         $run = $validator->run($blueprint, $request->user());
         Audit::record('blueprint.studio_validated', $blueprint, null, [
             'validation_run_id' => $run->id,
@@ -139,9 +205,11 @@ class BlueprintStudioController extends Controller
             'status' => $run->status,
         ]);
 
-        return redirect()->route('blueprints.studio', $blueprint)->with(
+        return redirect()->to(route('blueprints.studio', $blueprint).'#studio-validation')->with(
             $run->status === 'passed' ? 'success' : 'error',
-            $run->status === 'passed' ? 'All provisioning and maintenance workflows passed validation.' : 'Validation failed. Review the checks in Studio.'
+            $run->status === 'passed'
+                ? 'All provisioning and maintenance workflows passed validation.'
+                : 'Validation failed. The failed checks are shown below and in the Validation tab.'
         );
     }
 
@@ -149,6 +217,7 @@ class BlueprintStudioController extends Controller
     {
         abort_unless($this->can($request, 'blueprints.author'), 403);
         abort_unless($blueprint->status === 'draft', 409, 'AI proposals can only be applied to an editable draft.');
+        abort_if($blueprint->hasPendingReview(), 409, 'Withdraw the pending review before making an AI proposal.');
         $data = $request->validate(['prompt' => ['required', 'string', 'min:20', 'max:4000']]);
         if (preg_match('/BEGIN (?:RSA |OPENSSH )?PRIVATE KEY|\bpassword\s*[:=]\s*\S+/i', $data['prompt']) === 1) {
             throw ValidationException::withMessages(['prompt' => 'Do not include passwords or private keys. Refer to a vault secret by name instead.']);
@@ -273,15 +342,18 @@ class BlueprintStudioController extends Controller
         ]);
     }
 
-    public function versionSource(Request $request, Blueprint $blueprint, string $version, BlueprintSourceService $sources)
+    public function versionSource(Request $request, Blueprint $blueprint, string $version, BlueprintSourceService $sources, BlueprintIacProjectionService $iacProjection)
     {
         $snapshot = $blueprint->versions()->where('version', $version)->firstOrFail();
         $snapshot->setRelation('blueprint', $blueprint);
 
+        $source = $sources->fromVersion($snapshot);
+
         return view('blueprints.version-source', [
             'blueprint' => $blueprint,
             'version' => $snapshot,
-            'sourceJson' => $sources->pretty($sources->fromVersion($snapshot)),
+            'sourceJson' => $sources->pretty($source),
+            'openTofuProjection' => $iacProjection->forVersion($snapshot, $source),
         ]);
     }
 
@@ -323,5 +395,15 @@ class BlueprintStudioController extends Controller
     private function can(Request $request, string $permission): bool
     {
         return $request->user()->hasPermission($permission);
+    }
+
+    private function requireProjectionPermission(Request $request): void
+    {
+        $permissions = ['blueprints.view', 'blueprints.author', 'blueprints.review'];
+        abort_unless($request->user()->hasAnyPermission($permissions), 403);
+        $token = $request->attributes->get('api_token');
+        abort_if($token && ! collect($permissions)->contains(
+            fn (string $permission) => $token->hasPermission($permission)
+        ), 403);
     }
 }

@@ -6,6 +6,7 @@ use App\Enums\ConnectivityMode;
 use App\Models\CloudAccount;
 use App\Services\CloudWorker;
 use App\Services\ConnectivityProvisioner;
+use App\Services\WorkerExecutionGrantService;
 use App\Support\Audit;
 use App\Support\TraceContext;
 use Illuminate\Http\Request;
@@ -346,14 +347,17 @@ class CloudAccountController extends Controller
         $ctx = app(TraceContext::class);
 
         try {
-            $response = Http::withToken(config('services.intelliconops_worker.token'))
+            $response = app(WorkerExecutionGrantService::class)->post(
+                Http::withToken(config('services.intelliconops_worker.token'))
                 ->acceptJson()
                 ->withHeaders($ctx->propagationHeaders())
-                ->timeout(120)
-                ->post(config('services.intelliconops_worker.url').'/v1/wireguard/up', [
+                ->timeout(120),
+                '/v1/wireguard/up',
+                [
                     'config' => $config,
                     'interface' => $iface,
-                ]);
+                ],
+            );
 
             $result = $response->json();
             $ok = $response->successful() && ($result['success'] ?? false);
@@ -703,24 +707,30 @@ class CloudAccountController extends Controller
                     || preg_match('/^[a-zA-Z0-9_-]{1,15}$/', $staleInterface) !== 1) {
                     continue;
                 }
-                $down = Http::withToken(config('services.intelliconops_worker.token'))
+                $down = app(WorkerExecutionGrantService::class)->post(
+                    Http::withToken(config('services.intelliconops_worker.token'))
                     ->acceptJson()
                     ->timeout(60)
-                    ->withQueryParameters(['interface' => $staleInterface, 'remove_config' => 'true'])
-                    ->post(config('services.intelliconops_worker.url').'/v1/wireguard/down');
+                    ->withQueryParameters(['interface' => $staleInterface, 'remove_config' => 'true']),
+                    '/v1/wireguard/down',
+                    [],
+                );
                 if ($down->failed() || ! $down->json('success')) {
                     throw new \RuntimeException($down->json('error') ?: $down->json('stderr') ?: "Could not retire {$staleInterface}.");
                 }
                 $retired[] = $staleInterface;
             }
 
-            $up = Http::withToken(config('services.intelliconops_worker.token'))
+            $up = app(WorkerExecutionGrantService::class)->post(
+                Http::withToken(config('services.intelliconops_worker.token'))
                 ->acceptJson()
-                ->timeout(60)
-                ->post(config('services.intelliconops_worker.url').'/v1/wireguard/up', [
+                ->timeout(60),
+                '/v1/wireguard/up',
+                [
                     'config' => $config,
                     'interface' => $interface,
-                ]);
+                ],
+            );
             if ($up->failed() || ! $up->json('success')) {
                 throw new \RuntimeException($up->json('error') ?: $up->json('stderr') ?: "Could not activate {$interface}.");
             }
@@ -1125,11 +1135,14 @@ class CloudAccountController extends Controller
                 $payload['gcp_service_account_key'] = $cloudAccount->credentials['gcp_service_account_key'] ?? null;
             }
 
-            $response = Http::withToken(config('services.intelliconops_worker.token'))
+            $response = app(WorkerExecutionGrantService::class)->post(
+                Http::withToken(config('services.intelliconops_worker.token'))
                 ->acceptJson()
                 ->withHeaders($ctx->propagationHeaders())
-                ->timeout(3700)
-                ->post(config('services.intelliconops_worker.url').'/v1/cli/execute', $payload);
+                ->timeout(3700),
+                '/v1/cli/execute',
+                $payload,
+            );
 
             if ($response->failed()) {
                 $detail = $response->json('detail');
@@ -1191,13 +1204,16 @@ class CloudAccountController extends Controller
                 // Also push the config to the worker now so it starts immediately
                 // and writes /etc/wireguard/wg{id}.conf for auto-start on next boot.
                 try {
-                    $activation = Http::withToken(config('services.intelliconops_worker.token'))
+                    $activation = app(WorkerExecutionGrantService::class)->post(
+                        Http::withToken(config('services.intelliconops_worker.token'))
                         ->acceptJson()
-                        ->timeout(60)
-                        ->post(config('services.intelliconops_worker.url').'/v1/wireguard/up', [
+                        ->timeout(60),
+                        '/v1/wireguard/up',
+                        [
                             'config' => trim($matches[1]),
                             'interface' => 'wg'.$cloudAccount->id,
-                        ]);
+                        ],
+                    );
                     if ($activation->failed() || ! $activation->json('success')) {
                         $activationMessage = $activation->json('error')
                             ?: $activation->json('stderr')
@@ -1258,14 +1274,17 @@ class CloudAccountController extends Controller
         }
 
         try {
-            $response = Http::withToken(config('services.intelliconops_worker.token'))
+            $response = app(WorkerExecutionGrantService::class)->post(
+                Http::withToken(config('services.intelliconops_worker.token'))
                 ->acceptJson()
                 ->withHeaders($ctx->propagationHeaders())
-                ->timeout(120)
-                ->post(config('services.intelliconops_worker.url').'/v1/wireguard/up', [
+                ->timeout(120),
+                '/v1/wireguard/up',
+                [
                     'config' => $config,
                     'interface' => $iface,
-                ]);
+                ],
+            );
 
             if ($response->failed()) {
                 $detail = $response->json('detail');

@@ -7,7 +7,71 @@
     $pendingIacDeployment = $pendingIacStep?->iacDeployment;
     $pendingIacPlan = $pendingIacDeployment?->runs->first(fn ($run) => $run->operation === 'plan' && $run->approval_status === 'awaiting_approval');
 @endphp
-@if($job->status === App\Enums\JobStatus::PendingApproval && $canApprove)
+@if($governed)
+<div class="card panel-card mb-3"><div class="card-body">
+    <h2 class="h6">Blueprint governance</h2>
+    <p class="small mb-2">Approved Blueprint v{{ $job->requestSnapshot->blueprint_version }} · <code class="text-break">{{ $job->requestSnapshot->bundle_checksum }}</code></p>
+    @if($job->executionDecision)
+        <p class="mb-1">Operator decision: <strong>{{ ucfirst($job->executionDecision->decision) }}</strong> · {{ $job->executionDecision->actor_snapshot['name'] }}</p>
+        @if($job->executionDecision->decision === 'released')<p class="small mb-1">Release expires {{ $job->executionDecision->effectiveExpiry()->format('d M Y H:i T') }}</p>@endif
+        @if($job->executionDecision->comment)<p class="small mb-0">{{ $job->executionDecision->comment }}</p>@endif
+    @elseif($job->status === App\Enums\JobStatus::PendingRelease)
+        <p class="text-secondary small">Waiting for a separate authorised Blueprint operator.</p>
+        @if($canRelease)
+        <form method="post" class="mt-2">@csrf
+            <label for="execution_comment" class="form-label">Comment (optional)</label>
+            <textarea id="execution_comment" name="comment" class="form-control mb-3" rows="2" maxlength="2000"></textarea>
+            <div class="d-flex gap-2">
+                <button class="btn btn-success" formaction="{{ route('jobs.execution.decision', [$job, 'released']) }}">Approve execution</button>
+                <button class="btn btn-outline-danger" formaction="{{ route('jobs.execution.decision', [$job, 'declined']) }}">Decline execution</button>
+            </div>
+        </form>
+        @endif
+    @endif
+</div></div>
+@endif
+@if($canViewEvidence)
+<div class="card panel-card mb-3">
+    <div class="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div><h2 class="h6 mb-0">Observed change evidence</h2><small class="text-secondary">Verification is separate from the operational job result.</small></div>
+        <div class="d-flex gap-2"><a class="btn btn-outline-secondary btn-sm" href="{{ route('jobs.evidence', $job) }}">View manifest</a>
+        @if(auth()->user()->hasPermission('governance.evidence.export'))<a class="btn btn-outline-primary btn-sm" href="{{ route('jobs.evidence.export', $job) }}">Export JSON</a>@endif</div>
+    </div>
+    <div class="card-body">
+        @if($job->workerExecutionGrants->isNotEmpty())
+            <h3 class="h6">Worker execution grants</h3>
+            <div class="table-responsive mb-3"><table class="table table-sm align-middle"><thead><tr><th>Operation</th><th>Issued</th><th>Expires</th><th>Worker claim</th><th>Response</th></tr></thead><tbody>
+                @foreach($job->workerExecutionGrants as $grant)
+                    <tr><td><code>{{ $grant->endpoint }}</code><div class="small text-secondary">{{ $grant->id }}</div></td><td>{{ $grant->created_at->format('d M H:i:s') }}</td><td>{{ $grant->expires_at->format('d M H:i:s') }}</td><td>{{ $grant->consumed_at?->format('d M H:i:s') ?? ($grant->expires_at->isPast() ? 'Expired' : 'Awaiting claim') }}</td><td>{{ $grant->response_status ?? 'Unknown' }}</td></tr>
+                @endforeach
+            </tbody></table></div>
+        @endif
+        @forelse($job->executionObservations as $observation)
+            <div class="border rounded p-3 mb-2">
+                <div class="d-flex flex-wrap justify-content-between gap-2 mb-2"><strong>{{ ucfirst($observation->phase) }} execution · {{ $observation->observed_at->format('d M Y H:i:s') }}</strong><span class="badge text-bg-{{ $observation->verification_status === 'verified' ? 'success' : ($observation->verification_status === 'mismatch' ? 'danger' : 'secondary') }}">{{ Str::headline($observation->verification_status) }}</span></div>
+                @php
+                    $providerObservation = $observation->payload['provider'] ?? [];
+                @endphp
+                <p class="small text-secondary mb-2">Provider observation: {{ Str::headline($providerObservation['status'] ?? 'unavailable') }}. {{ $providerObservation['reason'] ?? '' }}</p>
+                @if(!empty($providerObservation['observed']) || !empty($providerObservation['expected']))
+                <div class="table-responsive"><table class="table table-sm small mb-2"><thead><tr><th>Field</th><th>Expected</th><th>Observed</th><th>Check</th></tr></thead><tbody>
+                @foreach(array_unique([...array_keys($providerObservation['expected'] ?? []), ...array_keys($providerObservation['observed'] ?? [])]) as $field)
+                    <tr><td>{{ Str::headline($field) }}</td><td>{{ $providerObservation['expected'][$field] ?? '—' }}</td><td>{{ $providerObservation['observed'][$field] ?? 'Unavailable' }}</td><td>{{ Str::headline($providerObservation['checks'][$field]['status'] ?? 'observed') }}</td></tr>
+                @endforeach
+                </tbody></table></div>
+                @endif
+                @foreach($observation->payload['health_checks'] ?? [] as $check)
+                    <p class="small mb-1"><strong>{{ $check['step_key'] }}</strong>: HTTP {{ $check['observed_http_status'] ?? 'unavailable' }} (expected {{ $check['expected_http_status'] }}) · {{ Str::headline($check['status']) }}</p>
+                @endforeach
+                <small class="text-secondary">Evidence checksum <code class="text-break">{{ $observation->payload_checksum }}</code></small>
+            </div>
+        @empty
+            <p class="text-secondary mb-0">No execution observations have been captured yet.</p>
+        @endforelse
+    </div>
+</div>
+@endif
+@if($job->status === App\Enums\JobStatus::PendingApproval && ($canApprove || $canReject))
 <div class="alert alert-warning">
     @if($pendingIacPlan)
     <h2 class="h6">Infrastructure plan approval required</h2>
@@ -23,7 +87,10 @@
     @else
     <h2 class="h6">Owner approval required</h2><p>A group member requested this build. A VM owner or administrator must approve it.</p>
     @endif
-    <div class="d-flex gap-2"><form method="post" action="{{ route('jobs.approve',$job) }}">@csrf<button class="btn btn-success"><i class="bi bi-check-lg"></i> {{ $pendingIacPlan ? 'Approve exact plan and apply' : 'Approve and queue' }}</button></form><form method="post" action="{{ route('jobs.reject',$job) }}" class="d-flex gap-2">@csrf<input name="reason" class="form-control" placeholder="Rejection reason" required><button class="btn btn-outline-danger">Reject</button></form></div>
+    <div class="d-flex flex-wrap gap-2">
+    @if($canApprove && (!$governed || !$pendingIacPlan || auth()->user()->hasPermission('iac.apply')))<form method="post" action="{{ route('jobs.approve',$job) }}" class="d-flex gap-2">@csrf @if($governed)<input name="comment" class="form-control" placeholder="Comment (optional)" maxlength="2000">@endif<button class="btn btn-success"><i class="bi bi-check-lg"></i> {{ $pendingIacPlan ? 'Approve exact plan and apply' : ($governed ? 'Approve request' : 'Approve and queue') }}</button></form>@endif
+    @if($canReject)<form method="post" action="{{ route('jobs.reject',$job) }}" class="d-flex gap-2">@csrf<input name="reason" class="form-control" placeholder="{{ $governed ? 'Comment (optional)' : 'Rejection reason' }}" @required(!$governed)><button class="btn btn-outline-danger">Reject</button></form>@endif
+    </div>
 </div>
 @endif
 <div class="row g-3"><div class="col-lg-8"><div class="card panel-card"><div class="card-header"><h2 class="h5 mb-0">Timeline</h2></div><div class="card-body p-4">@forelse($job->events->sortBy('id') as $event)<div class="d-flex gap-3 mb-4"><div class="metric-icon {{ $event->level==='error' ? 'text-danger' : 'text-primary' }}"><i class="bi {{ $event->level==='error' ? 'bi-x-circle' : 'bi-check-circle' }}"></i></div><div class="flex-grow-1"><div class="d-flex justify-content-between"><strong class="text-capitalize">{{ $event->phase }}</strong><small class="text-secondary">{{ $event->created_at->format('d M Y H:i:s') }}</small></div><p class="mb-2">{{ $event->message }}</p><div class="progress" style="height:4px"><div class="progress-bar" style="width:{{ $event->progress }}%"></div></div></div></div>@empty<div class="empty-state">No events yet.</div>@endforelse</div></div>

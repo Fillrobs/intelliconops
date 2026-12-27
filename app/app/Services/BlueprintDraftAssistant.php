@@ -182,11 +182,17 @@ class BlueprintDraftAssistant
         $indexedModules = $this->moduleCatalog->retrieve($provider, $osFamily);
         $moduleContext = $indexedModules->values()->all();
         $llmRequestSnapshot = null;
+        $authoringSource = $currentSource;
+        foreach ($authoringSource['spec']['workflow_definition']['steps'] ?? [] as $index => $step) {
+            if (($step['type'] ?? null) === 'opentofu') {
+                unset($authoringSource['spec']['workflow_definition']['steps'][$index]['input_notes']);
+            }
+        }
 
         if ($this->deepSeekConfigured()) {
             [$revision, $model, $llmRequestSnapshot] = $this->reviseWithDeepSeek(
                 $authoringPrompt,
-                $currentSource,
+                $authoringSource,
                 $provider,
                 $osFamily,
                 $knowledge,
@@ -199,7 +205,7 @@ class BlueprintDraftAssistant
                 'task' => 'revise_blueprint_draft',
                 'model' => config('services.workflow_authoring.model'),
                 'intent' => $authoringPrompt,
-                'current_blueprint' => $currentSource,
+                'current_blueprint' => $authoringSource,
                 'target' => ['provider' => $provider, 'os_family' => $osFamily],
                 'knowledge' => $knowledge,
                 'approved_iac_modules' => $moduleContext,
@@ -225,9 +231,28 @@ class BlueprintDraftAssistant
             throw new RuntimeException('AI revision proposals require a configured DeepSeek API or LLM gateway. Safe local mode only creates new starter Blueprints.');
         }
 
-        $draft = $this->completeRevisionDraft($revision['blueprint_draft'] ?? [], $currentSource);
+        $draft = $this->completeRevisionDraft($revision['blueprint_draft'] ?? [], $authoringSource);
         $standardized = $this->iacStandardizer->apply($draft, $provider, $osFamily);
         $draft = $standardized['draft'];
+        // Internal author notes stay with the matching step and module revision.
+        $savedSteps = collect($currentSource['spec']['workflow_definition']['steps'] ?? []);
+        foreach ($draft['workflow_definition']['steps'] ?? [] as $index => $step) {
+            if (($step['type'] ?? null) !== 'opentofu') {
+                continue;
+            }
+            unset($draft['workflow_definition']['steps'][$index]['input_notes']);
+            unset($draft['workflow_definition']['steps'][$index]['config']['module_source_checksum']);
+            $saved = $savedSteps->first(fn ($candidate) => ($candidate['type'] ?? null) === 'opentofu'
+                && ($candidate['key'] ?? null) === ($step['key'] ?? null)
+                && data_get($candidate, 'config.module_key') === data_get($step, 'config.module_key')
+                && data_get($candidate, 'config.module_version') === data_get($step, 'config.module_version'));
+            if (isset($saved['input_notes'])) {
+                $draft['workflow_definition']['steps'][$index]['input_notes'] = $saved['input_notes'];
+            }
+            if (isset($saved['config']['module_source_checksum'])) {
+                $draft['workflow_definition']['steps'][$index]['config']['module_source_checksum'] = $saved['config']['module_source_checksum'];
+            }
+        }
         $draft['schema'] = $this->definitionValidator->validateSchema($draft['schema'] ?? []);
         $draft['output_schema'] = $this->definitionValidator->validateOutputSchema(
             $draft['output_schema'] ?? $this->definitionValidator->emptyOutputSchema()

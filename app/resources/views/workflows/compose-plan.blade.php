@@ -228,7 +228,7 @@
 @elseif($plan->status === 'awaiting_review')
     <div class="alert alert-warning d-flex align-items-center gap-2">
         <i class="bi bi-shield-exclamation"></i>
-        <div>The build is paused: one or more high-risk Blueprints were authored and need your review before they are published.</div>
+        <div>The build is paused while one or more Blueprints await independent approval.</div>
     </div>
 @elseif($plan->status === 'published')
     <div class="alert alert-success d-flex align-items-center gap-2">
@@ -253,7 +253,7 @@
 <div class="card panel-card mb-4 border-warning">
     <div class="card-body p-4">
         <h2 class="h6 text-uppercase text-warning mb-3"><i class="bi bi-shield-exclamation me-1"></i>Blueprints awaiting review</h2>
-        <p class="text-secondary small">These high-risk Blueprints were authored by AI and must be reviewed before they are published and the Workflow is built.</p>
+        <p class="text-secondary small">Validate and submit drafts in Blueprint Studio. Existing versions can be submitted through Catalogue Adoption. After an independent reviewer approves the version, attach it to this composition.</p>
         @foreach($reviewSteps as $rstep)
             <div class="d-flex justify-content-between align-items-center gap-2 py-2 border-bottom">
                 <div>
@@ -262,11 +262,11 @@
                 </div>
                 <div class="d-flex gap-2">
                     @if($rstep->blueprint)
-                        <a href="{{ route('blueprints.show', $rstep->blueprint) }}" class="btn btn-sm btn-outline-secondary" target="_blank"><i class="bi bi-search me-1"></i>Review</a>
+                        <a href="{{ route('blueprints.studio', $rstep->blueprint) }}" class="btn btn-sm btn-outline-secondary" target="_blank"><i class="bi bi-search me-1"></i>Open Studio</a>
                     @endif
-                    <form method="POST" action="{{ route('workflows.compose.plans.steps.review-publish', [$plan, $rstep]) }}" onsubmit="return confirm('Publish this reviewed Blueprint?');">
+                    <form method="POST" action="{{ route('workflows.compose.plans.steps.review-publish', [$plan, $rstep]) }}">
                         @csrf
-                        <button class="btn btn-sm btn-warning"><i class="bi bi-check2 me-1"></i>Approve &amp; publish</button>
+                        <button class="btn btn-sm btn-warning"><i class="bi bi-check2 me-1"></i>Attach approved version</button>
                     </form>
                 </div>
             </div>

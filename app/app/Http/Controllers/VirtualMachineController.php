@@ -105,11 +105,19 @@ class VirtualMachineController extends Controller
         $defaults = [];
         if ($request->filled('blueprint')) {
             $blueprint = Blueprint::where('name', $request->query('blueprint'))->firstOrFail();
-            if ($blueprint->status !== 'published') {
+            $selectedVersion = $blueprint->requestableVersion();
+            if (! $selectedVersion) {
                 return redirect()->route('blueprints.show', $blueprint)
                     ->with('warning', 'This blueprint must be validated and published before it can be requested.');
             }
-            $defaults = $blueprint->defaultInputs();
+            if ($selectedVersion->approved_review_id || $blueprint->status === 'draft') {
+                foreach ($selectedVersion->schema['properties'] ?? [] as $key => $property) {
+                    $defaults[$key] = $selectedVersion->defaults[$key] ?? $property['default'] ?? null;
+                }
+                $defaults = array_replace($defaults, $selectedVersion->defaults ?? []);
+            } else {
+                $defaults = $blueprint->defaultInputs();
+            }
             $defaults['size'] ??= $defaults['instance_type'] ?? null;
             $defaults['os_disk_gb'] ??= $defaults['root_volume_gb'] ?? null;
             $defaults['public_ip'] ??= $defaults['associate_public_ip'] ?? false;
@@ -263,6 +271,8 @@ class VirtualMachineController extends Controller
         $data = $request->validate([
             'vm_group_id' => ['required', 'exists:vm_groups,id'],
             'blueprint_id' => ['nullable', 'exists:blueprints,id'],
+            'blueprint_version_id' => ['nullable', 'integer'],
+            'bundle_checksum' => ['nullable', 'string', 'size:64'],
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{2,62}$/'],
             'size' => ['required', 'string', 'max:100'],
             'image' => ['required', 'string', 'max:255'],
@@ -274,10 +284,15 @@ class VirtualMachineController extends Controller
         ]);
 
         $blueprint = isset($data['blueprint_id']) ? Blueprint::find($data['blueprint_id']) : null;
-        if ($blueprint && $blueprint->status !== 'published') {
+        if ($blueprint && ! $blueprint->isRequestable()) {
             throw ValidationException::withMessages(['blueprint_id' => 'Only published blueprints can be requested.']);
         }
-        $blueprintVersion = $blueprint?->versions()->where('version', $blueprint->version)->where('status', 'published')->first();
+        $blueprintVersion = $blueprint?->requestableVersion();
+        $governed = $blueprintVersion?->approved_review_id !== null;
+        if ($governed && ((isset($data['blueprint_version_id']) && (int) $data['blueprint_version_id'] !== (int) $blueprintVersion->id)
+            || (isset($data['bundle_checksum']) && ! hash_equals($blueprintVersion->bundle_checksum, $data['bundle_checksum'])))) {
+            throw ValidationException::withMessages(['blueprint_id' => 'The approved version changed. Reload the request form.']);
+        }
         $workflowDefinition = $blueprintVersion?->workflow_definition;
         $workflowChecksum = app(BlueprintWorkflowValidator::class)->checksum($workflowDefinition);
 
@@ -371,6 +386,9 @@ class VirtualMachineController extends Controller
         }
 
         $vm = $matchingVms->first();
+        if ($governed && $vm && ((int) $vm->vm_group_id !== (int) $group->id || (int) $vm->blueprint_id !== (int) $blueprint->id)) {
+            throw ValidationException::withMessages(['name' => 'The existing VM belongs to a different group or Blueprint.']);
+        }
 
         if ($vm && $this->usesControlledAwsImage($workflowDefinition) && $vm->image !== $data['image']) {
             throw ValidationException::withMessages([
@@ -430,14 +448,23 @@ class VirtualMachineController extends Controller
 
         $requiresApproval = ! $request->user()->hasPermission('jobs.approve')
             && $group->roleFor($request->user()) === GroupRole::Member->value;
+        if ($governed) {
+            $requiresApproval = $requiresApproval || (bool) data_get($blueprintVersion->source_bundle, 'spec.requires_approval');
+        }
 
         $requestFingerprint = $vm->only(['name', 'region', 'resource_group_name', 'size', 'image', 'os_disk_gb', 'network', 'metadata']);
+        if ($governed) {
+            $requestFingerprint['blueprint_version_id'] = $blueprintVersion->id;
+            $requestFingerprint['bundle_checksum'] = $blueprintVersion->bundle_checksum;
+            $requestFingerprint['vm_group_id'] = $group->id;
+            $requestFingerprint['cloud_account_id'] = $group->cloud_account_id;
+        }
 
         [$job, $wasCreated] = $idempotency->firstOrCreate([
             'virtual_machine_id' => $vm->id,
             'requested_by' => $request->user()->id,
             'action' => 'create',
-            'status' => $requiresApproval ? JobStatus::PendingApproval : JobStatus::Queued,
+            'status' => $requiresApproval ? JobStatus::PendingApproval : ($governed ? JobStatus::PendingRelease : JobStatus::Queued),
             'request' => $requestFingerprint,
         ], $requestFingerprint);
 
@@ -447,7 +474,7 @@ class VirtualMachineController extends Controller
 
         $job->events()->create([
             'phase' => $requiresApproval ? 'approval' : 'queue',
-            'message' => $requiresApproval ? 'Build request is awaiting a VM owner.' : 'Build request queued.',
+            'message' => $requiresApproval ? 'Build request is awaiting approval.' : ($governed ? 'Build request is awaiting operator release.' : 'Build request queued.'),
             'progress' => 5,
             'created_at' => now(),
         ]);
@@ -458,7 +485,9 @@ class VirtualMachineController extends Controller
             'provisioning_job_id' => $job->id,
             'virtual_machine_id' => $vm->id,
             'blueprint_id' => $data['blueprint_id'] ?? null,
-            'blueprint_version' => $blueprint->version ?? null,
+            'blueprint_version' => $blueprintVersion?->version,
+            'blueprint_version_id' => $governed ? $blueprintVersion->id : null,
+            'bundle_checksum' => $governed ? $blueprintVersion->bundle_checksum : null,
             'request_params' => $requestFingerprint,
             'output_schema' => $blueprintVersion?->output_schema,
             'workflow_definition' => $workflowDefinition,
@@ -470,13 +499,13 @@ class VirtualMachineController extends Controller
                 'provider' => $group->cloudAccount->provider,
                 'region' => $group->region,
             ],
-            'approval_required' => $requiresApproval ? 'yes' : 'auto-approved',
+            'approval_required' => $requiresApproval ? 'yes' : ($governed ? 'no' : 'auto-approved'),
             'requested_by' => $request->user()->id,
         ]);
 
-        if (! $requiresApproval) {
+        if (! $requiresApproval && ! $governed) {
             ProvisionVirtualMachine::dispatch($job->id);
-        } else {
+        } elseif ($requiresApproval) {
             // Notify group owners that approval is required
             $owners = $group->members()->wherePivot('role', GroupRole::Owner->value)->get();
             if ($owners->isNotEmpty()) {
@@ -500,7 +529,7 @@ class VirtualMachineController extends Controller
 
         return redirect()->route('jobs.show', $job)->with('success', $requiresApproval
             ? 'VM request submitted for owner approval.'
-            : 'VM build queued.');
+            : ($governed ? 'VM request awaiting independent operator release.' : 'VM build queued.'));
     }
 
     /**

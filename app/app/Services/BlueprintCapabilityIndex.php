@@ -101,9 +101,9 @@ class BlueprintCapabilityIndex
             ->with('blueprint')
             ->where('id', $blueprintVersionId)
             ->where('status', 'published')
-            ->whereNotNull('published_at')
+            ->where(fn ($query) => $query->whereNotNull('published_at')->orWhereNotNull('approved_review_id'))
             ->first();
-        if (! $version || ! $version->blueprint || $version->blueprint->provider !== $provider) {
+        if (! $version || ! $version->isExecutionEligible() || $version->blueprint->provider !== $provider) {
             return null;
         }
         if ($version->blueprint->status === 'retired') {
@@ -126,9 +126,9 @@ class BlueprintCapabilityIndex
     {
         return $blueprint->versions()
             ->where('status', 'published')
-            ->whereNotNull('published_at')
+            ->where(fn ($query) => $query->whereNotNull('published_at')->orWhereNotNull('approved_review_id'))
             ->orderByDesc('version')
-            ->first();
+            ->get()->first(fn (BlueprintVersion $version) => $version->isExecutionEligible());
     }
 
     /**

@@ -16,6 +16,9 @@ class AutomationWorkflowFailureClassifier
         if ($job->status === JobStatus::Cancelled) {
             return $this->result('cancelled', false, 'The execution was cancelled by an operator.');
         }
+        if ($job->workerExecutionGrants()->where('authority', 'blueprint')->whereNotNull('consumed_at')->whereNull('response_received_at')->exists()) {
+            return $this->result('unknown_worker_outcome', false, 'A worker claimed an execution grant without a confirmed response. Reconcile the target before requesting a new execution.');
+        }
 
         $code = strtolower((string) $job->provider_error_code);
         $message = strtolower(implode(' ', array_filter([

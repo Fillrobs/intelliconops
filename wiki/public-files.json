@@ -1,0 +1,28 @@
+{
+  "software_version": "v1.0.0-rc.1",
+  "software_commit": "85b009164844b8b99900c868e7fa302bae58c439",
+  "docs_version": "1.0.0-rc.1",
+  "files": [
+    ["IntelliconOpsDOCS/README.md", "index.md"],
+    ["IntelliconOpsDOCS/installation/QUICK_START.md", "installation/QUICK_START.md"],
+    ["IntelliconOpsDOCS/installation/REQUIREMENTS.md", "installation/REQUIREMENTS.md"],
+    ["IntelliconOpsDOCS/installation/SELF_HOSTED.md", "installation/SELF_HOSTED.md"],
+    ["IntelliconOpsDOCS/installation/PRODUCTION.md", "installation/PRODUCTION.md"],
+    ["IntelliconOpsDOCS/installation/AI_PROVIDERS.md", "installation/AI_PROVIDERS.md"],
+    ["IntelliconOpsDOCS/architecture/ARCHITECTURE.md", "architecture/ARCHITECTURE.md"],
+    ["IntelliconOpsDOCS/configuration/ENVIRONMENT_VARIABLES.md", "configuration/ENVIRONMENT_VARIABLES.md"],
+    ["IntelliconOpsDOCS/operations/UPGRADING.md", "operations/UPGRADING.md"],
+    ["IntelliconOpsDOCS/operations/DATABASE_LIFECYCLE.md", "operations/DATABASE_LIFECYCLE.md"],
+    ["IntelliconOpsDOCS/operations/BACKUP_RESTORE.md", "operations/BACKUP_RESTORE.md"],
+    ["IntelliconOpsDOCS/operations/TROUBLESHOOTING.md", "operations/TROUBLESHOOTING.md"],
+    ["IntelliconOpsDOCS/operations/REFERENCE_DEPLOYMENT.md", "operations/REFERENCE_DEPLOYMENT.md"],
+    ["IntelliconOpsDOCS/operations/RELEASE_VALIDATION.md", "operations/RELEASE_VALIDATION.md"],
+    ["IntelliconOpsDOCS/development/DEVELOPMENT_SETUP.md", "development/DEVELOPMENT_SETUP.md"],
+    ["IntelliconOpsDOCS/CONTRIBUTING.md", "CONTRIBUTING.md"],
+    ["IntelliconOpsDOCS/SECURITY.md", "SECURITY.md"],
+    ["IntelliconOpsDOCS/CHANGELOG.md", "CHANGELOG.md"],
+    ["IntelliconOpsDOCS/ROADMAP.md", "ROADMAP.md"],
+    ["IntelliconOpsDOCS/LICENSE", "LICENSE"],
+    ["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"]
+  ]
+}

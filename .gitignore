@@ -47,3 +47,5 @@ node_modules/
 /video_maker/
 /paper-animation/
 /intelliconops-k8s-fastapi-lab/
+/.wiki-build/
+/site/

@@ -21,7 +21,11 @@ class BlueprintMaintenanceController extends Controller
 
         return redirect()->route('jobs.show', $job)->with(
             $created ? 'success' : 'info',
-            $created ? 'Blueprint maintenance action queued.' : 'This maintenance action is already in progress.'
+            $created ? match ($job->status) {
+                \App\Enums\JobStatus::PendingApproval => 'Blueprint maintenance action awaiting approval.',
+                \App\Enums\JobStatus::PendingRelease => 'Blueprint maintenance action awaiting operator release.',
+                default => 'Blueprint maintenance action queued.',
+            } : 'This maintenance action is already in progress.'
         );
     }
 }

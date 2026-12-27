@@ -6,7 +6,7 @@
         'succeeded', 'passed' => 'success',
         'failed', 'cancelled' => 'danger',
         'running' => 'primary',
-        'waiting_approval', 'retry_wait' => 'warning',
+        'waiting_approval', 'waiting_release', 'retry_wait' => 'warning',
         'queued', 'ready' => 'info',
         'skipped', 'not_applicable' => 'secondary',
         default => 'secondary',
@@ -47,6 +47,35 @@
     <div class="alert alert-danger"><div class="fw-semibold">Workflow failed</div><div>{{ $run->error }}</div></div>
 @endif
 
+@if($targetProvisioningJobs->isNotEmpty())
+    <div class="card panel-card mb-4">
+        <div class="card-header d-flex justify-content-between align-items-center">
+            <strong>Governed target provisioning</strong>
+            <span class="small text-secondary">{{ $targetProvisioningJobs->count() }} immutable request{{ $targetProvisioningJobs->count() === 1 ? '' : 's' }}</span>
+        </div>
+        <div class="list-group list-group-flush">
+            @foreach($targetProvisioningJobs as $targetJob)
+                <div class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div>
+                        <div class="fw-semibold">{{ $targetJob->virtualMachine?->name ?? 'Target node' }}</div>
+                        <div class="small text-secondary">
+                            Blueprint {{ $targetJob->requestSnapshot?->blueprintVersion?->blueprint?->label ?? 'Unavailable' }}
+                            v{{ $targetJob->requestSnapshot?->blueprint_version ?? '—' }}
+                            · {{ $targetJob->request['automation_target_role'] ?? 'target' }}
+                        </div>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <span class="badge text-bg-{{ $statusColour($targetJob->status?->value) }}">{{ str($targetJob->status?->value)->replace('_', ' ')->title() }}</span>
+                        <a href="{{ route('jobs.show', ['job' => $targetJob, 'workflow_run' => $run->id]) }}" class="btn btn-sm btn-outline-primary">
+                            Job #{{ $targetJob->id }} <i class="bi bi-box-arrow-up-right ms-1"></i>
+                        </a>
+                    </div>
+                </div>
+            @endforeach
+        </div>
+    </div>
+@endif
+
 @if($retryableStep)
     <div class="alert alert-warning border-warning">
         <div class="fw-semibold"><i class="bi bi-arrow-clockwise me-1"></i>Operator retry available for step {{ $retryableStep->sequence + 1 }}</div>
@@ -61,6 +90,9 @@
 @endif
 
 @if($pendingApproval)
+    @php
+        $governedApproval = $pendingApproval->provisioningJob?->requestSnapshot?->blueprint_version_id !== null;
+    @endphp
     <div class="alert alert-warning border-warning">
         <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
             <div>
@@ -68,26 +100,31 @@
                 <div>{{ $pendingApproval->versionStep->name }} is paused before execution. Review its resolved inputs, pinned Blueprint, and immutable request evidence below.</div>
                 <div class="small mt-1">Requested by {{ $run->starter?->name ?? 'Unknown user' }} for {{ $run->virtualMachine->name }}.</div>
             </div>
-            @unless($canDecideApproval)
+        @unless($canDecideApproval || $canRejectApproval)
                 <span class="badge text-bg-warning">An authorized approver has been notified</span>
             @endunless
         </div>
-        @if($canDecideApproval)
+        @if($canDecideApproval || $canRejectApproval)
             <div class="row g-3 mt-1">
+                @if($canDecideApproval)
                 <div class="col-lg-auto">
                     <form method="post" action="{{ route('workflows.runs.steps.approve', [$run, $pendingApproval]) }}">
                         @csrf
-                        <button type="submit" class="btn btn-success" data-processing-label="Approving…"><i class="bi bi-check-lg me-1"></i>Approve and resume</button>
+                        @if($governedApproval)<label class="visually-hidden" for="workflow_approval_comment">Approval comment (optional)</label><input class="form-control mb-2" id="workflow_approval_comment" name="comment" maxlength="2000" placeholder="Comment (optional)">@endif
+                        <button type="submit" class="btn btn-success" data-processing-label="Approving…"><i class="bi bi-check-lg me-1"></i>{{ $governedApproval ? 'Approve request' : 'Approve and resume' }}</button>
                     </form>
                 </div>
+                @endif
+                @if($canRejectApproval)
                 <div class="col-lg">
                     <form method="post" action="{{ route('workflows.runs.steps.reject', [$run, $pendingApproval]) }}" class="d-flex flex-wrap gap-2">
                         @csrf
                         <label for="approval_rejection_reason" class="visually-hidden">Rejection reason</label>
-                        <input class="form-control flex-grow-1" style="min-width:240px" id="approval_rejection_reason" name="reason" maxlength="1000" required placeholder="Reason for rejection">
+                        <input class="form-control flex-grow-1" style="min-width:240px" id="approval_rejection_reason" name="reason" maxlength="1000" @required(!$governedApproval) placeholder="{{ $governedApproval ? 'Comment (optional)' : 'Reason for rejection' }}">
                         <button type="submit" class="btn btn-outline-danger" data-processing-label="Rejecting…" onclick="return confirm('Reject this Workflow step and stop the run?')"><i class="bi bi-x-lg me-1"></i>Reject and stop</button>
                     </form>
                 </div>
+                @endif
             </div>
         @endif
     </div>
@@ -151,8 +188,8 @@
                     <div class="d-flex flex-wrap gap-2 align-items-center">
                         @if($duration !== null)<span class="small text-secondary">{{ number_format($duration, 1) }}s</span>@endif
                         @if($stepRun->provisioningJob)
-                            <a href="{{ route('jobs.show', ['job' => $stepRun->provisioningJob, 'workflow_run' => $run->id]) }}" class="btn btn-sm {{ $stepRun->status === 'waiting_approval' ? 'btn-warning' : 'btn-outline-primary' }}">
-                                {{ $stepRun->status === 'waiting_approval' ? 'Review approval' : 'View job' }} #{{ $stepRun->provisioning_job_id }} <i class="bi bi-box-arrow-up-right ms-1"></i>
+                            <a href="{{ route('jobs.show', ['job' => $stepRun->provisioningJob, 'workflow_run' => $run->id]) }}" class="btn btn-sm {{ in_array($stepRun->status, ['waiting_approval', 'waiting_release'], true) ? 'btn-warning' : 'btn-outline-primary' }}">
+                                {{ match($stepRun->status) { 'waiting_approval' => 'Review approval', 'waiting_release' => 'Operator release', default => 'View job' } }} #{{ $stepRun->provisioning_job_id }} <i class="bi bi-box-arrow-up-right ms-1"></i>
                             </a>
                         @endif
                     </div>
@@ -234,6 +271,7 @@
                             <dt>Request snapshot</dt><dd>{{ $stepRun->request_snapshot_id ? '#'.$stepRun->request_snapshot_id : 'Not created yet' }}</dd>
                             @if($stepRun->requestSnapshot)<dt>Approval policy</dt><dd>{{ str($stepRun->requestSnapshot->approval_required)->replace('-', ' ')->title() }}</dd>@endif
                             @if($stepRun->provisioningJob?->approver)<dt>Decision by</dt><dd>{{ $stepRun->provisioningJob->approver->name }} at {{ $stepRun->provisioningJob->approved_at?->format('j M Y, H:i:s') ?? $stepRun->provisioningJob->finished_at?->format('j M Y, H:i:s') }}</dd>@endif
+                        @if($stepRun->provisioningJob?->executionDecision)<dt>Operator decision</dt><dd>{{ ucfirst($stepRun->provisioningJob->executionDecision->decision) }} by {{ $stepRun->provisioningJob->executionDecision->actor_snapshot['name'] ?? 'Unknown' }}</dd>@endif
                             <dt>Verification</dt><dd>{{ $stepRun->verification_status ? ucfirst($stepRun->verification_status) : 'Pending' }}</dd>
                         </dl>
                         @if($stepRun->verification_results)

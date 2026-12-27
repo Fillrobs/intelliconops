@@ -111,7 +111,10 @@ class ExecutableBlueprintWorkflowTest extends TestCase
             'prompt' => 'Configure an Nginx web server after provisioning.',
         ])->assertForbidden();
 
-        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), ['version' => '1.1.0'])
+        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), [
+            'expected_version' => '1.0.0',
+            'confirm_version_migration' => '1',
+        ])
             ->assertRedirect();
         $this->assertSame('draft', $blueprint->fresh()->status);
 
@@ -123,11 +126,20 @@ class ExecutableBlueprintWorkflowTest extends TestCase
             'workflow_definition' => json_encode($generated),
         ])->assertRedirect()->assertSessionHasNoErrors();
 
-        $this->actingAs($admin)->post(route('blueprints.publish', $blueprint), [
-            'changelog' => 'Add executable web-server configuration.',
-        ])->assertRedirect();
+        $this->actingAs($admin)->post(route('blueprints.studio.validate', $blueprint))->assertRedirect();
+        $blueprint->refresh();
+        $this->actingAs($admin)->postJson(route('blueprints.reviews.store', $blueprint), [
+            'revision' => $blueprint->revision,
+            'bundle_checksum' => $blueprint->bundle_checksum,
+            'comment' => 'Add executable web-server configuration.',
+        ])->assertCreated();
+        $review = $blueprint->changeReviews()->firstOrFail();
+        $reviewer = User::factory()->create(['role_id' => $admin->role_id]);
+        $this->actingAs($reviewer)->postJson(route('blueprints.reviews.decide', [$review, 'approved']), [
+            'bundle_checksum' => $review->bundle_checksum,
+        ])->assertOk();
 
-        $published = $blueprint->fresh()->versions()->where('version', '1.1.0')->firstOrFail();
+        $published = $blueprint->fresh()->versions()->where('version', '1.0.1')->firstOrFail();
         $this->assertSame('published', $published->status);
         $this->assertEquals($generated, $published->workflow_definition);
         $this->assertNotNull($published->workflow_checksum);
@@ -192,19 +204,22 @@ class ExecutableBlueprintWorkflowTest extends TestCase
         ]);
         $admin = $this->user('administrator');
         $blueprint = $this->blueprint();
-        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), ['version' => '1.1.0'])->assertRedirect();
+        $this->actingAs($admin)->post(route('blueprints.draft', $blueprint), [
+            'expected_version' => '1.0.0',
+            'confirm_version_migration' => '1',
+        ])->assertRedirect();
 
-        $this->actingAs($admin)->post(route('blueprints.publish', $blueprint))
+        $this->actingAs($admin)->post(route('blueprints.studio.validate', $blueprint))
             ->assertRedirect()
-            ->assertSessionHas('error', fn ($message) => str_contains($message, 'Invalid YAML.'));
+            ->assertSessionHas('error');
 
         $this->actingAs($admin)->get(route('blueprints.show', $blueprint))
             ->assertOk()
             ->assertSee('The action could not be completed.')
-            ->assertSee('Invalid YAML.');
+            ->assertSee('Validation failed.');
 
         $this->assertSame('draft', $blueprint->fresh()->status);
-        $this->assertDatabaseMissing('blueprint_versions', ['blueprint_id' => $blueprint->id, 'version' => '1.1.0']);
+        $this->assertDatabaseMissing('blueprint_versions', ['blueprint_id' => $blueprint->id, 'version' => '1.0.1']);
     }
 
     public function test_ansible_artifact_requests_are_limited_to_safe_vm_facts_json_outputs(): void

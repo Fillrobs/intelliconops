@@ -1,0 +1,6 @@
+wiki.intelliconops.test {
+	import dev_tls
+	reverse_proxy host.docker.internal:8203 {
+		import proxy_headers
+	}
+}

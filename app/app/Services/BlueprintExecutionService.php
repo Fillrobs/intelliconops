@@ -28,6 +28,7 @@ class BlueprintExecutionService
         private readonly IdempotencyService $idempotency,
         private readonly KnowledgeScopeResolver $knowledgeScope,
         private readonly KnowledgePolicyEnforcer $policyEnforcer,
+        private readonly BlueprintCatalogueAccess $catalogue,
     ) {}
 
     /** @return array{0: ProvisioningJob, 1: bool} */
@@ -39,12 +40,21 @@ class BlueprintExecutionService
         bool $dispatch = true,
         bool $approvalRequired = false,
         ?ProvisioningJob $approvalEvidence = null,
+        ?int $workflowStepRunId = null,
     ): array {
         $version->loadMissing('blueprint');
         $virtualMachine->loadMissing(['group.members', 'cloudAccount']);
         Gate::forUser($user)->authorize('manage', $virtualMachine);
 
-        if ($version->status !== 'published' || ! $version->published_at) {
+        if (! $version->isExecutionEligible()) {
+            $this->fail('This Blueprint version requires independent catalogue approval before execution.');
+        }
+        $governed = $version->approved_review_id !== null;
+        if ($governed && ! $this->catalogue->canTarget($version, $virtualMachine, $user)) {
+            $this->fail('The approved Blueprint version is not available to this VM group and requester.');
+        }
+
+        if ($version->status !== 'published' || (! $version->published_at && $version->approved_review_id === null)) {
             $this->fail('Only a published Blueprint version can be executed.');
         }
         if (! $version->blueprint || $version->blueprint->status === 'retired') {
@@ -64,9 +74,6 @@ class BlueprintExecutionService
         }
 
         $workflow = $this->workflowValidator->validate($version->workflow_definition ?? []);
-        if (collect($workflow['steps'])->contains(fn (array $step) => ($step['type'] ?? null) === 'opentofu')) {
-            $this->fail('A targeted Blueprint execution cannot contain an OpenTofu provisioning step.');
-        }
         $checksum = $this->workflowValidator->checksum($workflow);
         if (! hash_equals((string) $version->workflow_checksum, (string) $checksum)) {
             $this->fail('The published Blueprint workflow checksum is invalid.');
@@ -104,6 +111,12 @@ class BlueprintExecutionService
         $requiresApproval = ($version->blueprint->requires_approval || $approvalRequired)
             && ! $canApprove
             && ! $approvalSatisfied;
+        if ($governed) {
+            $requiresApproval = (bool) data_get($version->source_bundle, 'spec.requires_approval') || $approvalRequired;
+            // A governed attempt always receives its own operator release and any required run approval.
+            $canApprove = false;
+            $approvalSatisfied = false;
+        }
         $fingerprint = [
             'external_id' => $virtualMachine->external_id,
             'blueprint_id' => $version->blueprint_id,
@@ -112,10 +125,20 @@ class BlueprintExecutionService
             'workflow_checksum' => $checksum,
             'input_checksum' => $inputChecksum,
         ];
+        if ($governed) {
+            $fingerprint += [
+                'bundle_checksum' => $version->bundle_checksum,
+                'target_vm_id' => $virtualMachine->id,
+                'vm_group_id' => $virtualMachine->vm_group_id,
+                'cloud_account_id' => $virtualMachine->cloud_account_id,
+                'target_host' => $virtualMachine->public_ip ?: $virtualMachine->private_ip,
+                'automation_step_run_id' => $workflowStepRunId,
+            ];
+        }
 
         [$job, $created] = DB::transaction(function () use (
             $version, $virtualMachine, $user, $requiresApproval, $canApprove, $approvalSatisfied, $approvalEvidence,
-            $fingerprint, $resolvedInputs, $workflow, $checksum, $policyEvidence
+            $fingerprint, $resolvedInputs, $workflow, $checksum, $policyEvidence, $governed
         ): array {
             [$job, $created] = $this->idempotency->firstOrCreate([
                 'virtual_machine_id' => $virtualMachine->id,
@@ -123,7 +146,7 @@ class BlueprintExecutionService
                 'approved_by' => $approvalSatisfied ? $approvalEvidence->approved_by : ($canApprove ? $user->id : null),
                 'approved_at' => $approvalSatisfied ? $approvalEvidence->approved_at : ($canApprove ? now() : null),
                 'action' => self::ACTION,
-                'status' => $requiresApproval ? JobStatus::PendingApproval : JobStatus::Queued,
+                'status' => $requiresApproval ? JobStatus::PendingApproval : ($governed ? JobStatus::PendingRelease : JobStatus::Queued),
                 'request' => $fingerprint,
             ], $fingerprint);
             if (! $created) {
@@ -135,6 +158,8 @@ class BlueprintExecutionService
                 'virtual_machine_id' => $virtualMachine->id,
                 'blueprint_id' => $version->blueprint_id,
                 'blueprint_version' => $version->version,
+                'blueprint_version_id' => $governed ? $version->id : null,
+                'bundle_checksum' => $governed ? $version->bundle_checksum : null,
                 'request_params' => [
                     ...$fingerprint,
                     'target_vm_id' => $virtualMachine->id,
@@ -155,14 +180,14 @@ class BlueprintExecutionService
                 ],
                 'approval_required' => $requiresApproval
                     ? 'yes'
-                    : ($approvalSatisfied ? 'reused-approval' : 'auto-approved'),
+                    : ($governed ? 'no' : ($approvalSatisfied ? 'reused-approval' : 'auto-approved')),
                 'requested_by' => $user->id,
             ]);
             $job->events()->create([
                 'phase' => $requiresApproval ? 'approval' : 'queue',
                 'message' => $requiresApproval
                     ? "Blueprint {$version->blueprint->label} v{$version->version} is awaiting approval."
-                    : "Blueprint {$version->blueprint->label} v{$version->version} queued against {$virtualMachine->name}.",
+                    : ($governed ? 'Blueprint execution is awaiting independent operator release.' : "Blueprint {$version->blueprint->label} v{$version->version} queued against {$virtualMachine->name}."),
                 'progress' => 5,
                 'created_at' => now(),
             ]);
@@ -186,7 +211,7 @@ class BlueprintExecutionService
             $this->fail('A different Blueprint execution is already in progress for this VM.');
         }
 
-        if ($dispatch && $created && ! $requiresApproval) {
+        if ($dispatch && $created && ! $requiresApproval && ! $governed) {
             ManageVirtualMachine::dispatch($job->id);
         }
 

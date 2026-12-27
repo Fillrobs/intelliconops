@@ -17,6 +17,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Throwable;
 
 class CloudWorker
@@ -72,6 +73,7 @@ class CloudWorker
                 'deployment_id' => $deployment->working_directory_key,
                 'module_key' => $deployment->module_key,
                 'module_version' => $deployment->module_version,
+                ...$this->moduleSourceBinding($deployment),
                 'provider' => $deployment->cloud_provider,
                 'credentials' => $this->credentialsPayload($account),
                 'inputs' => $deployment->inputs ?? [],
@@ -90,29 +92,7 @@ class CloudWorker
 
     public function planIacDeployment(IacDeployment $deployment, IacRun $run): array
     {
-        $account = $deployment->cloudAccount;
-        $response = $this->http()
-            ->timeout(min(720, config('services.intelliconops_worker.timeout')))
-            ->post(config('services.intelliconops_worker.url').'/v1/iac/plan', [
-                'tenant_id' => 'platform',
-                'deployment_id' => $deployment->working_directory_key,
-                'run_id' => $run->id,
-                'module_key' => $deployment->module_key,
-                'module_version' => $deployment->module_version,
-                'provider' => $deployment->cloud_provider,
-                'credentials' => $this->credentialsPayload($account),
-                'inputs' => $deployment->inputs ?? [],
-            ]);
-
-        if ($response->failed()) {
-            $detail = $response->json('detail');
-            $code = is_array($detail) ? ($detail['code'] ?? null) : null;
-            $message = is_array($detail) ? ($detail['message'] ?? null) : $detail;
-            $summary = collect([$code, $message])->filter()->implode(': ');
-            throw new RuntimeException($summary ?: "Cloud worker returned HTTP {$response->status()}.");
-        }
-
-        return $response->json();
+        return $this->iacPlanRequest($deployment, $run, '/v1/iac/plan');
     }
 
     /** Refresh and parse drift without creating an artifact that can be applied. */
@@ -127,6 +107,7 @@ class CloudWorker
                 'run_id' => $run->id,
                 'module_key' => $deployment->module_key,
                 'module_version' => $deployment->module_version,
+                ...$this->moduleSourceBinding($deployment),
                 'provider' => $deployment->cloud_provider,
                 'credentials' => $this->credentialsPayload($account),
                 'inputs' => $deployment->inputs ?? [],
@@ -161,18 +142,18 @@ class CloudWorker
     private function iacPlanRequest(IacDeployment $deployment, IacRun $run, string $endpoint): array
     {
         $account = $deployment->cloudAccount;
-        $response = $this->http()
-            ->timeout(min(720, config('services.intelliconops_worker.timeout')))
-            ->post(config('services.intelliconops_worker.url').$endpoint, [
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout(min(720, config('services.intelliconops_worker.timeout'))), $endpoint, [
                 'tenant_id' => 'platform',
                 'deployment_id' => $deployment->working_directory_key,
                 'run_id' => $run->id,
                 'module_key' => $deployment->module_key,
                 'module_version' => $deployment->module_version,
+                ...$this->moduleSourceBinding($deployment),
                 'provider' => $deployment->cloud_provider,
                 'credentials' => $this->credentialsPayload($account),
                 'inputs' => $deployment->inputs ?? [],
-            ]);
+            ], iacRun: $run);
 
         if ($response->failed()) {
             $detail = $response->json('detail');
@@ -188,21 +169,21 @@ class CloudWorker
     private function iacApplyRequest(IacDeployment $deployment, IacRun $planRun, IacRun $executionRun, string $endpoint): array
     {
         $account = $deployment->cloudAccount;
-        $response = $this->http()
-            ->timeout(min(960, config('services.intelliconops_worker.timeout')))
-            ->post(config('services.intelliconops_worker.url').$endpoint, [
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout(min(960, config('services.intelliconops_worker.timeout'))), $endpoint, [
                 'tenant_id' => 'platform',
                 'deployment_id' => $deployment->working_directory_key,
                 'plan_run_id' => $planRun->id,
                 'apply_run_id' => $executionRun->id,
                 'module_key' => $deployment->module_key,
                 'module_version' => $deployment->module_version,
+                ...$this->moduleSourceBinding($deployment),
                 'provider' => $deployment->cloud_provider,
                 'credentials' => $this->credentialsPayload($account),
                 'inputs' => $deployment->inputs ?? [],
                 'expected_plan_hash' => $planRun->plan_hash,
                 'saved_plan_reference' => $planRun->saved_plan_reference,
-            ]);
+            ], iacRun: $executionRun);
 
         if ($response->failed()) {
             $detail = $response->json('detail');
@@ -213,6 +194,13 @@ class CloudWorker
         }
 
         return $response->json();
+    }
+
+    private function moduleSourceBinding(IacDeployment $deployment): array
+    {
+        $checksum = data_get($deployment->workflowStep?->definition, 'config.module_source_checksum');
+
+        return $checksum === null ? [] : ['module_source_checksum' => $checksum];
     }
 
     public function iacDiagnostics(): array
@@ -297,10 +285,10 @@ class CloudWorker
         return $response->json();
     }
 
-    public function detectDrift(CloudAccount $account, array $vmData, ?array $desiredState = null): array
+    public function detectDrift(CloudAccount $account, array $vmData, ?array $desiredState = null, ?int $timeoutSeconds = null): array
     {
         $response = $this->http()
-            ->timeout(min(120, config('services.intelliconops_worker.timeout')))
+            ->timeout(min($timeoutSeconds ?? 120, config('services.intelliconops_worker.timeout')))
             ->post(config('services.intelliconops_worker.url').'/v1/capabilities/detect-drift', [
                 'provider' => $account->provider,
                 'credentials' => [
@@ -355,9 +343,9 @@ class CloudWorker
 
     public function cleanupOrphan(CloudAccount $account, array $orphanData): array
     {
-        $response = $this->http()
-            ->timeout(min(120, config('services.intelliconops_worker.timeout')))
-            ->post(config('services.intelliconops_worker.url').'/v1/capabilities/cleanup-orphan', [
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout(min(120, config('services.intelliconops_worker.timeout'))),
+            '/v1/capabilities/cleanup-orphan', [
                 'provider' => $account->provider,
                 'credentials' => [
                     'tenant_id' => $account->tenant_id,
@@ -369,7 +357,8 @@ class CloudWorker
                 'resource_id' => $orphanData['resource_id'],
                 'resource_group' => $orphanData['resource_group'],
                 'name' => $orphanData['name'],
-            ]);
+            ],
+        );
 
         if ($response->failed()) {
             $detail = $response->json('detail');
@@ -533,9 +522,10 @@ class CloudWorker
     /** @return array{configured: bool, fingerprint: ?string, message: string} */
     private function automationSshKeyRequest(string $method): array
     {
-        $response = $this->http()
-            ->timeout(45)
-            ->send($method, config('services.intelliconops_worker.url').'/v1/automation/ssh-key');
+        $http = $this->http()->timeout(45);
+        $response = $method === 'post'
+            ? app(WorkerExecutionGrantService::class)->post($http, '/v1/automation/ssh-key', [])
+            : $http->send($method, config('services.intelliconops_worker.url').'/v1/automation/ssh-key');
 
         if ($response->failed()) {
             $detail = $response->json('detail');
@@ -601,6 +591,36 @@ class CloudWorker
         $job->loadMissing(['virtualMachine.cloudAccount', 'requestSnapshot']);
         if (in_array($job->status, [JobStatus::Succeeded, JobStatus::Failed, JobStatus::Rejected, JobStatus::Cancelled], true)) {
             return;
+        }
+        $release = app(BlueprintExecutionReleaseService::class);
+        $governed = $release->governed($job);
+        if ($governed || $job->status === JobStatus::Queued) {
+            if ($job->status !== JobStatus::Queued) {
+                return;
+            }
+            try {
+                $release->verifyReleased($job);
+            } catch (HttpException $exception) {
+                if (ProvisioningJob::query()->whereKey($job->id)->where('status', JobStatus::Queued)->update(['status' => JobStatus::Failed, 'error' => $exception->getMessage(), 'finished_at' => now()])) {
+                    $this->event($job, 'execution_release', $exception->getMessage(), 100, 'error');
+                }
+                app(BlueprintExecutionEvidenceService::class)->captureAfter($job, $this);
+
+                return;
+            }
+        }
+        if ($governed) {
+            if (! ProvisioningJob::query()->whereKey($job->id)->where('status', JobStatus::Queued)->update(['status' => JobStatus::Running])) {
+                return;
+            }
+            try {
+                app(BlueprintExecutionEvidenceService::class)->captureBefore($job->fresh(), $this);
+            } catch (Throwable $exception) {
+                report($exception);
+                $job->update(['status' => JobStatus::Failed, 'error' => 'The required pre-execution evidence could not be retained.', 'finished_at' => now()]);
+
+                return;
+            }
         }
         $vm = $job->virtualMachine;
         $account = $vm->cloudAccount;
@@ -759,9 +779,9 @@ class CloudWorker
                 $response = ['result' => $job->result ?? [], 'resources' => []];
                 $this->event($job, 'workflow', 'Provider provisioning is already complete; resuming guest workflow only.', 55);
             } else {
-                $workerResponse = $this->http()
-                    ->timeout(config('services.intelliconops_worker.timeout'))
-                    ->post(config('services.intelliconops_worker.url').'/v1/jobs/execute', $payload);
+                $workerResponse = app(WorkerExecutionGrantService::class)->post(
+                    $this->http()->timeout(config('services.intelliconops_worker.timeout')), '/v1/jobs/execute', $payload, $job,
+                );
 
                 if ($workerResponse->failed()) {
                     throw new ProviderException($this->providerDiagnostics($workerResponse->json('detail'), $workerResponse->status(), $account->provider));
@@ -967,6 +987,8 @@ class CloudWorker
 
             // Notify requester and group owners
             $this->notifyFailure($job, $message);
+        } finally {
+            app(BlueprintExecutionEvidenceService::class)->captureAfter($job, $this);
         }
     }
 
@@ -1013,6 +1035,7 @@ class CloudWorker
                 if ($this->isWorkflowStepTimeout($job)) {
                     throw new RuntimeException($job->error ?: 'Workflow step timed out.');
                 }
+                app(BlueprintExecutionReleaseService::class)->verifyReleased($job);
                 if ($step->status !== 'running') {
                     $step->start();
                 }
@@ -1044,7 +1067,7 @@ class CloudWorker
                 } catch (Throwable $exception) {
                     $step->fail(str($exception->getMessage())->limit(2000)->toString());
                     $job->refresh();
-                    if ($this->isWorkflowStepTimeout($job)) {
+                    if ($exception instanceof HttpException || $this->isWorkflowStepTimeout($job)) {
                         throw $exception;
                     }
                     if ($step->attempts < $step->max_attempts) {
@@ -1127,9 +1150,9 @@ class CloudWorker
             ];
         }
 
-        $response = $this->http()
-            ->timeout($step->timeout_seconds + 15)
-            ->post(config('services.intelliconops_worker.url').'/v1/automation/execute', $payload);
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout($step->timeout_seconds + 15), '/v1/automation/execute', $payload, $job, $step,
+        );
 
         if ($response->failed()) {
             $detail = $response->json('detail');
@@ -1168,9 +1191,9 @@ class CloudWorker
             $payload['step']['timeout_seconds'] = 600;
         }
         $timeout = ($payload['step']['timeout_seconds'] ?? 600) + 15;
-        $response = $this->http()
-            ->timeout($timeout)
-            ->post(config('services.intelliconops_worker.url').'/v1/automation/execute', $payload);
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout($timeout), '/v1/automation/execute', $payload,
+        );
         if ($response->failed()) {
             $detail = $response->json('detail');
 
@@ -1183,9 +1206,11 @@ class CloudWorker
     public function cancelAutomation(int $jobId): bool
     {
         try {
-            $response = $this->http()
-                ->timeout(10)
-                ->post(config('services.intelliconops_worker.url')."/v1/automation/jobs/{$jobId}/cancel");
+            $response = app(WorkerExecutionGrantService::class)->post(
+                $this->http()->timeout(10),
+                "/v1/automation/jobs/{$jobId}/cancel",
+                [],
+            );
 
             return $response->successful() && (bool) $response->json('cancelled');
         } catch (Throwable) {
@@ -1368,9 +1393,11 @@ class CloudWorker
             $body['ssh_key_path'] = $params['ssh_key_path'];
         }
 
-        $response = $this->http()
-            ->timeout(120)
-            ->post(config('services.intelliconops_worker.url').'/v1/connectivity/workload-nat', $body);
+        $response = app(WorkerExecutionGrantService::class)->post(
+            $this->http()->timeout(120),
+            '/v1/connectivity/workload-nat',
+            $body,
+        );
 
         if ($response->failed()) {
             $detail = $response->json('detail');

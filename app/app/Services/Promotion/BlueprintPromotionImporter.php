@@ -57,6 +57,9 @@ final class BlueprintPromotionImporter
                     $conflicts[] = "published version {$versionRecord['version']} has different immutable content";
                 }
             }
+            if ($blueprint && ($blueprint->status === 'draft' || $blueprint->hasPendingReview())) {
+                $conflicts[] = 'a local draft or review is already in progress';
+            }
 
             if ($conflicts !== []) {
                 $action = 'conflict';
@@ -192,7 +195,10 @@ final class BlueprintPromotionImporter
     /** @param array<string, mixed> $record */
     private function applyBlueprint(array $record, User $actor): void
     {
-        $blueprint = Blueprint::query()->where('name', $record['name'])->first();
+        $blueprint = Blueprint::query()->where('name', $record['name'])->lockForUpdate()->first();
+        if ($blueprint && ($blueprint->status === 'draft' || $blueprint->hasPendingReview())) {
+            throw new RuntimeException('A local draft or review is already in progress.');
+        }
         $current = null;
         foreach ($record['versions'] as $candidate) {
             if ($candidate['version'] === $record['current_version']) {
@@ -226,6 +232,8 @@ final class BlueprintPromotionImporter
             'sort_order' => $record['sort_order'],
             'bundle_checksum' => $this->sources->checksum($source),
             'last_edited_by' => $actor->id,
+            'governance_required' => true,
+            'catalogue_review_required' => true,
         ];
         if (! $blueprint) {
             $blueprint = Blueprint::create(['name' => $record['name'], ...$attributes]);
@@ -234,12 +242,16 @@ final class BlueprintPromotionImporter
         }
 
         foreach ($record['versions'] as $versionRecord) {
-            if ($blueprint->versions()->where('version', $versionRecord['version'])->exists()) {
+            $existing = $blueprint->versions()->where('version', $versionRecord['version'])->first();
+            if ($existing) {
+                if (! hash_equals($this->existingVersionChecksum($existing), $versionRecord['checksum'])) {
+                    throw new RuntimeException('An existing Blueprint version changed since the promotion was planned.');
+                }
                 continue;
             }
             $versionSource = $versionRecord['source'];
             $versionSpec = $versionSource['spec'];
-            $version = $blueprint->versions()->create([
+            $blueprint->versions()->create([
                 'version' => $versionRecord['version'],
                 'status' => 'published',
                 'schema' => $versionSpec['schema'],
@@ -253,8 +265,9 @@ final class BlueprintPromotionImporter
                 'change_log' => $versionRecord['change_log'],
                 'created_by' => $actor->id,
                 'published_at' => $versionRecord['published_at'],
+                'source_bundle' => $versionSource,
+                'bundle_checksum' => $this->sources->checksum($versionSource),
             ]);
-            $version->forceFill(['bundle_checksum' => $this->sources->checksum($versionSource)])->save();
         }
     }
 

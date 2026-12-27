@@ -20,6 +20,8 @@
             <a href="{{ route('virtual-machines.create.by-provider', ['provider' => strtolower($blueprint->provider), 'blueprint' => $blueprint->name, 'group' => $eligibleCatalogueGroups->first()->id]) }}" class="btn btn-primary">
                 <i class="bi bi-plus-lg me-1"></i> Request from blueprint
             </a>
+            @elseif($blueprint->status === 'published' && ! $blueprint->isRequestable())
+            <a href="{{ route('blueprints.adoption.index') }}" class="btn btn-outline-warning"><i class="bi bi-clipboard-check me-1"></i>Independent approval required</a>
             @elseif($blueprint->status === 'published')
             <a href="{{ auth()->user()->hasPermission('blueprints.publish') ? route('catalogue.admin') : route('catalogue.index') }}" class="btn btn-outline-secondary"><i class="bi bi-lock me-1"></i>Not assigned to your groups</a>
             @else
@@ -70,6 +72,8 @@
                 @endif
             </div>
             <div class="card-body">
+                @include('blueprints._iac-projection', ['projection' => $openTofuProjection])
+                <hr>
                 @if($blueprint->workflow_definition)
                 <div class="row g-2 mb-3">
                     @foreach($blueprint->workflow_definition['steps'] ?? [] as $index => $step)
@@ -96,8 +100,12 @@
                     <p class="small text-secondary">Published workflow content is immutable. Start a new semantic version to edit it.</p>
                     <form method="post" action="{{ route('blueprints.draft', $blueprint) }}" class="d-flex flex-wrap gap-2 align-items-end">
                         @csrf
-                        <div><label class="form-label small">New version</label><input name="version" class="form-control form-control-sm" value="{{ old('version') }}" placeholder="1.1.0" required></div>
-                        <button class="btn btn-outline-primary btn-sm">Create editable draft</button>
+                        <input type="hidden" name="expected_version" value="{{ $blueprint->version }}">
+                        <div class="form-check align-self-center">
+                            <input class="form-check-input" id="confirm-version-{{ $blueprint->id }}" type="checkbox" name="confirm_version_migration" value="1" required>
+                            <label class="form-check-label small" for="confirm-version-{{ $blueprint->id }}">Confirm migration to v{{ $blueprint->nextMigrationVersion() }}</label>
+                        </div>
+                        <button class="btn btn-outline-primary btn-sm">Create editable draft v{{ $blueprint->nextMigrationVersion() }}</button>
                     </form>
                 </div>
                 @endif
@@ -126,16 +134,13 @@
                 <h2 class="h5 mb-0">Details</h2>
                 @if($canManage)
                 <div class="d-flex gap-1">
-                    @if(in_array($blueprint->status, ['draft', 'published']))
+                    @if($blueprint->status === 'draft' && !$blueprint->hasPendingReview())
                     <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="collapse" data-bs-target="#editBlueprint">
                         <i class="bi bi-pencil me-1"></i> Edit
                     </button>
                     @endif
                     @if($blueprint->status === 'draft')
-                    <form method="post" action="{{ route('blueprints.publish', $blueprint) }}" class="d-inline">
-                        @csrf
-                        <button type="submit" class="btn btn-success btn-sm" data-processing-label="Publishing…">Publish</button>
-                    </form>
+                    <a href="{{ route('blueprints.studio', $blueprint) }}" class="btn btn-primary btn-sm">Review in Studio</a>
                     @endif
                     @if($blueprint->status === 'published')
                     <form method="post" action="{{ route('blueprints.deprecate', $blueprint) }}" class="d-inline" onsubmit="return confirm('Deprecate this blueprint? It will remain requestable but show a warning.')">
@@ -281,7 +286,9 @@
                             <code>v{{ $v->version }}</code>
                             @if($v->is_current)<span class="badge bg-primary ms-1">current</span>@endif
                         </td>
-                        <td class="text-end"><span class="badge bg-{{ $v->status_badge }}">{{ ucfirst($v->status) }}</span></td>
+                        <td class="text-end"><span class="badge bg-{{ $v->status_badge }}">{{ ucfirst($v->status) }}</span>
+                            @if($v->approvedReview?->status === 'revoked')<span class="badge bg-danger">Approval revoked</span>@elseif($v->approvedReview?->status === 'approved')<span class="badge bg-success">Independently approved</span>@elseif($v->status === 'published')<span class="badge bg-secondary">Unreviewed</span>@endif
+                        </td>
                         <td class="text-end small text-secondary">{{ $v->published_at?->format('Y-m-d H:i') ?? '—' }}</td>
                         <td class="text-end">{{ $v->creator?->name ?? '—' }}</td>
                         <td class="text-end pe-3 small text-secondary">{{ $v->change_log ?: '—' }}</td>
@@ -295,3 +302,6 @@
     @endif
 </div>
 @endsection
+@push('scripts')
+@include('blueprints._module-source-script')
+@endpush

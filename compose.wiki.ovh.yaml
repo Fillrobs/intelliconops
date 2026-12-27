@@ -1,0 +1,17 @@
+name: intelliconops-wiki
+
+services:
+  wiki:
+    image: ${WIKI_IMAGE:?WIKI_IMAGE is required}
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - public
+
+networks:
+  public:
+    external: true
+    name: intelliconai_public

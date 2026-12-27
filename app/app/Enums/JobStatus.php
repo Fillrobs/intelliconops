@@ -5,6 +5,7 @@ namespace App\Enums;
 enum JobStatus: string
 {
     case PendingApproval = 'pending_approval';
+    case PendingRelease = 'pending_release';
     case Queued = 'queued';
     case Running = 'running';
     case Succeeded = 'succeeded';

@@ -30,7 +30,7 @@
         <i class="bi {{ $blueprint->icon ?? 'bi-box' }} fs-4"></i>
         <div>
             <strong>Blueprint: {{ $blueprint->label }}</strong> <span class="badge bg-info ms-1">{{ strtoupper($blueprint->provider) }}</span>
-            <span class="d-block small">v{{ $blueprint->version }} — fields are pre-filled from this blueprint. You can adjust any value before submitting.</span>
+            <span class="d-block small">v{{ $blueprint->requestableVersion()?->version }} — fields are pre-filled from this blueprint. You can adjust any value before submitting.</span>
         </div>
     </div>
     @endif
@@ -38,6 +38,10 @@
     <form method="post" action="{{ route('virtual-machines.store') }}">@csrf
         @if($blueprint)
         <input type="hidden" name="blueprint_id" value="{{ $blueprint->id }}">
+        @if($blueprint->requestableVersion()?->approved_review_id)
+        <input type="hidden" name="blueprint_version_id" value="{{ $blueprint->requestableVersion()->id }}">
+        <input type="hidden" name="bundle_checksum" value="{{ $blueprint->requestableVersion()->bundle_checksum }}">
+        @endif
         @endif
         <div class="card panel-card mb-3"><div class="card-header"><h2 class="h5 mb-0">Placement</h2></div><div class="card-body p-4 row g-3">
             <div class="col-md-6"><label class="form-label">VM group</label><select name="vm_group_id" id="vm_group_id" class="form-select" required>@foreach($groups as $group)<option value="{{ $group->id }}" data-provider="{{ $group->cloudAccount->provider }}" data-sizes-url="{{ route('groups.vm-sizes', $group) }}" data-preflight-url="{{ route('groups.preflight', $group) }}" @selected((int) old('vm_group_id', $selectedGroupId) === $group->id)>{{ $group->name }} · {{ $group->cloudAccount->name }}</option>@endforeach</select><div class="form-text">Group owners are notified when member approval is required.</div></div>

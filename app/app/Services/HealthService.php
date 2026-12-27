@@ -47,7 +47,7 @@ class HealthService
     {
         $connection = config('queue.default');
         $pending = ProvisioningJob::whereIn('status', [
-            JobStatus::Queued->value, JobStatus::PendingApproval->value,
+            JobStatus::Queued->value, JobStatus::PendingApproval->value, JobStatus::PendingRelease->value,
         ])->count();
 
         $running = ProvisioningJob::where('status', JobStatus::Running->value)->count();
@@ -169,7 +169,7 @@ class HealthService
 
         // Oldest pending job
         $oldestPending = ProvisioningJob::whereIn('status', [
-            JobStatus::Queued->value, JobStatus::PendingApproval->value,
+            JobStatus::Queued->value, JobStatus::PendingApproval->value, JobStatus::PendingRelease->value,
         ])->oldest()->first();
 
         return [

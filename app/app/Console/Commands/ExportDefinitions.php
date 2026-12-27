@@ -80,6 +80,7 @@ class ExportDefinitions extends Command
                 'ui_hints' => $bp->ui_hints,
                 'day2_actions' => $bp->day2_actions,
                 'workflow_definition' => $bp->workflow_definition,
+                'maintenance_actions' => $bp->maintenance_actions,
                 'sort_order' => $bp->sort_order,
                 'versions' => $bp->versions->map(fn ($v) => [
                     'version' => $v->version,
@@ -90,6 +91,7 @@ class ExportDefinitions extends Command
                     'ui_hints' => $v->ui_hints,
                     'day2_actions' => $v->day2_actions,
                     'workflow_definition' => $v->workflow_definition,
+                    'maintenance_actions' => $v->maintenance_actions,
                     'workflow_checksum' => $v->workflow_checksum,
                     'change_log' => $v->change_log,
                     'published_at' => $v->published_at?->toIso8601String(),

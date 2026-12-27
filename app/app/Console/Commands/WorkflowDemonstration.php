@@ -54,6 +54,9 @@ class WorkflowDemonstration extends Command
         $this->info("Installed '{$version->workflow->label}' v{$version->version}.");
         $this->line("Workflow version ID: {$version->id}");
         $this->line('Blueprint steps: '.$version->steps->pluck('name')->implode(' -> '));
+        if (! $version->is_published) {
+            $this->warn('The demonstration is a draft. Independently approve its component Blueprints in Catalogue Adoption, assign eligible VM groups, then run install again.');
+        }
 
         return self::SUCCESS;
     }

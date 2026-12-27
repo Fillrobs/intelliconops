@@ -194,14 +194,9 @@ class AutomationCompositionService
         $name = $spec['name'];
         $highRisk = (bool) ($step->step_json['approval_required'] ?? false);
         $blueprint = Blueprint::where('name', $name)->first();
-        if ($blueprint) {
-            $existing = $blueprint->versions()->where('status', 'published')->orderByDesc('version')->first();
-            if ($existing) {
-                $version = $existing;
-            }
-        }
-        if (! isset($version)) {
-            $blueprint = $blueprint ?? new Blueprint(['name' => $name]);
+        $version = $blueprint?->requestableVersion();
+        if (! $blueprint) {
+            $blueprint = new Blueprint(['name' => $name]);
             $blueprint->fill([
                 'label' => $spec['label'],
                 'category' => 'Composed Workflows',
@@ -217,26 +212,28 @@ class AutomationCompositionService
                 'ui_hints' => ['order' => array_keys($inputSchema['properties'])],
                 'day2_actions' => [],
                 'workflow_definition' => $draft['workflow_definition'],
+                'governance_required' => true,
+                'catalogue_review_required' => true,
+                'draft_contributors' => [$user->id],
+                'last_edited_by' => $user->id,
             ]);
             $blueprint->save();
+        } elseif ($blueprint->provider !== $plan->provider || $blueprint->status === 'retired'
+            || ($version?->schema ?? $blueprint->schema) != $inputSchema
+            || ($version?->output_schema ?? $blueprint->output_schema) != $outputSchema) {
+            $this->fail("Blueprint '{$name}' already exists with a different contract or lifecycle state.");
+        }
 
-            // High-risk authored Blueprints are held as drafts for explicit human
-            // review before they can be published and pinned into the Workflow.
-            if ($highRisk) {
-                $this->recordGeneration($generation, $result, $blueprint->id);
-                $step->update([
-                    'blueprint_id' => $blueprint->id,
-                    'blueprint_ai_generation_id' => $generation->id,
-                    'status' => AutomationCompositionPlanStep::AWAITING_REVIEW,
-                    'error' => null,
-                ]);
+        if (! $version || $version->approved_review_id === null) {
+            $this->recordGeneration($generation, $result, $blueprint->id);
+            $step->update([
+                'blueprint_id' => $blueprint->id,
+                'blueprint_ai_generation_id' => $generation->id,
+                'status' => AutomationCompositionPlanStep::AWAITING_REVIEW,
+                'error' => null,
+            ]);
 
-                return;
-            }
-            $version = $blueprint->publishVersion(
-                'Authored by the AI Workflow Composer for plan #'.$plan->id.'.',
-                $user->id,
-            );
+            return;
         }
 
         $this->recordGeneration($generation, $result, $version->blueprint_id);
@@ -250,7 +247,7 @@ class AutomationCompositionService
     }
 
     /**
-     * Publish a high-risk authored Blueprint after human review, releasing the
+     * Attach an independently approved Blueprint to the composition, releasing the
      * step and returning the plan to the approved state once every held step has
      * been reviewed so the build can be resumed.
      */
@@ -267,10 +264,15 @@ class AutomationCompositionService
             $this->fail('That step is not awaiting Blueprint review.');
         }
         $blueprint = Blueprint::findOrFail($step->blueprint_id);
-        $version = $blueprint->publishVersion(
-            'Reviewed and published by the AI Workflow Composer for plan #'.$plan->id.'.',
-            $user->id,
-        );
+        $version = $blueprint->requestableVersion();
+        if (! $version || $version->approvedReview?->status !== 'approved') {
+            $this->fail('Validate and submit the Blueprint in Studio or Catalogue Adoption. An independent reviewer must approve it before the composition can continue.');
+        }
+        $spec = $step->step_json['blueprint_spec'] ?? [];
+        if ($version->schema != $this->closedSchema($spec['input_schema_fields'] ?? [])
+            || $version->output_schema != $this->closedSchema($spec['output_schema_fields'] ?? [], array_keys($spec['output_schema_fields'] ?? []))) {
+            $this->fail('The approved Blueprint contract changed. Regenerate the composition plan.');
+        }
         $step->update([
             'blueprint_version_id' => $version->id,
             'status' => AutomationCompositionPlanStep::PUBLISHED,

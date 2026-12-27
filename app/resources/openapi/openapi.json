@@ -44,7 +44,7 @@
         "properties": {
           "id": { "type": "integer" },
           "action": { "type": "string" },
-          "status": { "type": "string", "enum": ["pending_approval","queued","running","succeeded","failed","rejected"] },
+          "status": { "type": "string", "enum": ["pending_approval","pending_release","queued","running","succeeded","failed","rejected","cancelled"] },
           "error": { "type": "string", "nullable": true },
           "started_at": { "type": "string", "format": "date-time", "nullable": true },
           "finished_at": { "type": "string", "format": "date-time", "nullable": true }
@@ -321,15 +321,164 @@
     },
     "/blueprints/{id}": {
       "get": {
-        "summary": "Get blueprint detail including JSON Schema",
+        "summary": "Get blueprint detail including JSON Schema and structured OpenTofu projection",
         "operationId": "getBlueprint",
         "tags": ["Blueprints"],
         "parameters": [
           { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }
         ],
         "responses": {
-          "200": { "description": "Blueprint detail" }
+          "200": { "description": "Blueprint detail with open_tofu workflow sequence, module, binding, source digest and pin state" }
         }
+      }
+    },
+    "/blueprints/{id}/versions/{version}/module-source": {
+      "get": {
+        "summary": "Read and verify controlled source for one immutable Blueprint version module",
+        "operationId": "getBlueprintVersionModuleSource",
+        "tags": ["Blueprints"],
+        "description": "Requires Blueprint view, author or review authority. Returns escaped-display source metadata only when the worker's current bytes match the digest pinned in that exact version.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "version", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "module_key", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "module_version", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Verified module manifest and exact source files" },
+          "403": { "description": "Permission denied" },
+          "404": { "description": "Blueprint version not found" },
+          "409": { "description": "Missing pin or reviewed bytes unavailable" }
+        }
+      }
+    },
+    "/blueprints/{id}/studio/module-source": {
+      "get": {
+        "summary": "Read controlled source for an editable or currently published Blueprint module",
+        "operationId": "getBlueprintDraftModuleSource",
+        "tags": ["Blueprints"],
+        "description": "Requires Blueprint view, author or review authority. Drafts expose current worker bytes for pinning; published versions require their recorded digest.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "module_key", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "module_version", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Controlled module manifest and files" },
+          "403": { "description": "Permission or token scope denied" },
+          "409": { "description": "Unavailable source, missing pin or digest mismatch" }
+        }
+      }
+    },
+    "/blueprints/{id}/reviews": {
+      "post": {
+        "summary": "Submit a validated Blueprint revision for independent change review",
+        "operationId": "submitBlueprintReview",
+        "tags": ["Blueprints"],
+        "description": "Requires blueprints.author and blueprints.submit on the user and token. Freezes the exact validated revision.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["revision", "bundle_checksum"], "properties": { "revision": { "type": "integer", "minimum": 1 }, "bundle_checksum": { "type": "string", "minLength": 64, "maxLength": 64 }, "comment": { "type": "string", "maxLength": 2000, "nullable": true } } } } } },
+        "responses": { "201": { "description": "Review created; returns id and status" }, "403": { "description": "Permission denied" }, "409": { "description": "Stale or unvalidated draft, or active review" }, "422": { "description": "Invalid request" } }
+      }
+    },
+    "/blueprint-adoption": {
+      "get": {
+        "summary": "List Blueprint catalogue adoption status",
+        "operationId": "getBlueprintAdoptionInventory",
+        "tags": ["Blueprints"],
+        "description": "Requires blueprints.view_any. Lists historical version IDs, source digests and provenance, independent approval state, execution eligibility and published workflow references.",
+        "responses": { "200": { "description": "Read-only adoption inventory" }, "403": { "description": "Permission or token scope failure" } }
+      }
+    },
+    "/blueprint-adoption/{versionId}": {
+      "post": {
+        "summary": "Validate and submit an existing Blueprint version for independent adoption review",
+        "operationId": "submitBlueprintAdoption",
+        "tags": ["Blueprints"],
+        "description": "Requires blueprints.author, blueprints.validate and blueprints.submit. A successful submission enables approval enforcement for all versions of the Blueprint. The original version ID and publication history are preserved.",
+        "parameters": [{ "name": "versionId", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["bundle_checksum"], "properties": { "bundle_checksum": { "type": "string", "minLength": 64, "maxLength": 64 }, "comment": { "type": "string", "maxLength": 2000, "nullable": true } } } } } },
+        "responses": { "201": { "description": "Pending adoption review created" }, "403": { "description": "Permission or token scope failure" }, "409": { "description": "Stale source, inconsistent snapshot or existing review" }, "422": { "description": "Invalid request or failed validation" } }
+      }
+    },
+    "/blueprint-reviews/{id}": {
+      "get": {
+        "summary": "Inspect frozen Blueprint review and decisions",
+        "operationId": "getBlueprintReview",
+        "tags": ["Blueprints"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "Redacted review source, checksum, structured OpenTofu projection, status and decision history" }, "403": { "description": "Permission denied" }, "404": { "description": "Review not found" } }
+      }
+    },
+    "/blueprint-reviews/{id}/module-source": {
+      "get": {
+        "summary": "Read source verified against a frozen Blueprint review digest",
+        "operationId": "getBlueprintReviewModuleSource",
+        "tags": ["Blueprints"],
+        "description": "Requires review authority, or submit authority for the submitter. Returns source only when the worker bytes exactly match the frozen review pin.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } },
+          { "name": "module_key", "in": "query", "required": true, "schema": { "type": "string" } },
+          { "name": "module_version", "in": "query", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Verified frozen-review module manifest and files" },
+          "403": { "description": "Permission or token scope denied" },
+          "409": { "description": "Frozen review bytes unavailable or changed" }
+        }
+      }
+    },
+    "/blueprint-reviews/{id}/{decision}": {
+      "post": {
+        "summary": "Approve, decline or withdraw a Blueprint change review",
+        "operationId": "decideBlueprintReview",
+        "tags": ["Blueprints"],
+        "description": "Approve or decline requires independent reviewer authority; withdrawal requires the submitter. Approval publishes the exact frozen version.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }, { "name": "decision", "in": "path", "required": true, "schema": { "type": "string", "enum": ["approved", "declined", "withdrawn"] } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["bundle_checksum"], "properties": { "bundle_checksum": { "type": "string", "minLength": 64, "maxLength": 64 }, "comment": { "type": "string", "maxLength": 2000, "nullable": true } } } } } },
+        "responses": { "200": { "description": "Decision recorded; returns id, status and approved version ID if applicable" }, "403": { "description": "Permission or separation of duties failure" }, "409": { "description": "Stale or already decided review" }, "422": { "description": "Invalid request" } }
+      }
+    },
+    "/blueprints/{id}/versions/{versionId}/revoke": {
+      "post": {
+        "summary": "Revoke independent approval of an immutable Blueprint version",
+        "operationId": "revokeBlueprintVersionApproval",
+        "tags": ["Blueprints"],
+        "description": "Requires blueprints.review and blueprints.revoke for the user and API token. Revocation retains the version, original approval and decision history, cancels unstarted governed requests, and prevents subsequent worker claims. Already claimed operations may complete.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }, { "name": "versionId", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["bundle_checksum", "reason"], "properties": { "bundle_checksum": { "type": "string", "minLength": 64, "maxLength": 64 }, "reason": { "type": "string", "minLength": 1, "maxLength": 2000 } } } } } },
+        "responses": { "200": { "description": "Version approval revoked" }, "403": { "description": "Permission or token scope failure" }, "404": { "description": "Version does not belong to this Blueprint" }, "409": { "description": "Approval already revoked, missing or stale" }, "422": { "description": "Invalid revocation reason or checksum" } }
+      }
+    },
+    "/jobs/{id}/execution/{decision}": {
+      "post": {
+        "summary": "Release or decline an approved Blueprint execution request",
+        "operationId": "decideBlueprintExecution",
+        "tags": ["Jobs"],
+        "description": "Requires an independently authorised Blueprint operator with the blueprints.execute permission and eligible target group. Applies to governed VM provisioning, targeted execution, maintenance and workflow steps against existing VMs. Release authority expires after the configured interval; individual worker grants are short-lived and single-use.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }, { "name": "decision", "in": "path", "required": true, "schema": { "type": "string", "enum": ["released", "declined"] } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "comment": { "type": "string", "maxLength": 2000, "nullable": true } } } } } },
+        "responses": { "200": { "description": "Operator decision recorded; returns id and decision" }, "403": { "description": "Permission, scope or separation of duties failure" }, "409": { "description": "Request is stale or not awaiting release" }, "422": { "description": "Invalid request" } }
+      }
+    },
+    "/jobs/{id}/evidence": {
+      "get": {
+        "summary": "Read the governed Blueprint execution evidence manifest",
+        "operationId": "getBlueprintExecutionEvidence",
+        "tags": ["Jobs"],
+        "description": "Requires governance.evidence.view and access to the target job. Includes decision and request bindings, worker grant issuance and consumption, available before/after observations and verification status.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "Evidence manifest and integrity digest" }, "403": { "description": "Permission or scope failure" }, "404": { "description": "Governed job not found" } }
+      }
+    },
+    "/jobs/{id}/evidence/export": {
+      "get": {
+        "summary": "Download governed Blueprint execution evidence",
+        "operationId": "exportBlueprintExecutionEvidence",
+        "tags": ["Jobs"],
+        "description": "Requires governance.evidence.view, governance.evidence.export and access to the target job. Returns a JSON attachment with the evidence manifest and integrity digest.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "responses": { "200": { "description": "JSON evidence attachment" }, "403": { "description": "Permission or scope failure" }, "404": { "description": "Governed job not found" } }
       }
     },
     "/discovery": {

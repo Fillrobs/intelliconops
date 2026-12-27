@@ -52,6 +52,9 @@ class ApplyIacPlan implements ShouldBeUnique, ShouldQueue
         }
 
         $job = $step->run->job;
+        if ($job->fresh()->status === JobStatus::Cancelled && ! $outcome['ok']) {
+            return;
+        }
         if (! $outcome['ok']) {
             $message = $applyRun->error_summary ?: 'The approved OpenTofu plan could not be applied.';
             $step->fail($message);
@@ -62,6 +65,8 @@ class ApplyIacPlan implements ShouldBeUnique, ShouldQueue
                 'level' => 'error', 'phase' => 'iac_apply', 'message' => $message,
                 'progress' => 100, 'created_at' => now(),
             ]);
+            app(\App\Services\BlueprintExecutionEvidenceService::class)->captureAfter($job, app(\App\Services\CloudWorker::class));
+            app(\App\Services\AutomationWorkflowRunner::class)->advanceForJob($job->id);
 
             return;
         }

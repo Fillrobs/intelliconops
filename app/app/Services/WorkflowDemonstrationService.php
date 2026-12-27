@@ -116,6 +116,10 @@ class WorkflowDemonstrationService
                 ],
             ]);
 
+            if ($components->contains(fn (BlueprintVersion $component) => ! $component->isExecutionEligible())) {
+                return $version->fresh(['workflow', 'steps.blueprintVersion.blueprint']);
+            }
+
             return $this->publication->publish(
                 $version,
                 $administrator,
@@ -151,6 +155,8 @@ class WorkflowDemonstrationService
             'description' => $definition['description'],
             'version' => self::VERSION,
             'status' => 'published',
+            'catalogue_review_required' => true,
+            'governance_required' => true,
             'provider' => $provider,
             'schema' => $definition['input_schema'],
             'output_schema' => $definition['output_schema'],

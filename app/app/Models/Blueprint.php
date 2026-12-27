@@ -19,7 +19,7 @@ class Blueprint extends Model
         'provider', 'schema', 'output_schema', 'defaults', 'ui_hints', 'day2_actions', 'workflow_definition',
         'maintenance_actions', 'requires_approval', 'icon', 'sort_order',
         'revision', 'bundle_checksum', 'validation_status',
-        'validated_at', 'validated_by', 'last_edited_by',
+        'validated_at', 'validated_by', 'last_edited_by', 'governance_required', 'draft_contributors', 'catalogue_review_required',
     ];
 
     protected function casts(): array
@@ -34,6 +34,9 @@ class Blueprint extends Model
             'workflow_definition' => 'array',
             'maintenance_actions' => 'array',
             'requires_approval' => 'boolean',
+            'governance_required' => 'boolean',
+            'catalogue_review_required' => 'boolean',
+            'draft_contributors' => 'array',
         ];
     }
 
@@ -52,6 +55,22 @@ class Blueprint extends Model
     public function validationRuns(): HasMany
     {
         return $this->hasMany(BlueprintValidationRun::class)->orderByDesc('created_at');
+    }
+
+    public function changeReviews(): HasMany
+    {
+        return $this->hasMany(BlueprintChangeReview::class)->orderByDesc('id');
+    }
+
+    public function hasPendingReview(): bool
+    {
+        return $this->changeReviews()->where('status', BlueprintChangeReview::PENDING)->exists();
+    }
+
+    public function recordDraftContributor(int $userId): void
+    {
+        $this->draft_contributors = array_values(array_unique([...($this->draft_contributors ?? []), $userId]));
+        $this->last_edited_by = $userId;
     }
 
     public function groupAccesses(): HasMany
@@ -73,9 +92,11 @@ class Blueprint extends Model
         }
         $version = $this->status === 'draft' ? $this->base_version : $this->version;
 
-        return $version
+        $candidate = $version
             ? $this->versions()->where('version', $version)->where('status', 'published')->first()
             : null;
+
+        return $candidate && $candidate->isExecutionEligible() ? $candidate : null;
     }
 
     public function isRequestable(): bool
@@ -103,6 +124,11 @@ class Blueprint extends Model
      */
     public function publishVersion(?string $changeLog = null, ?int $userId = null): BlueprintVersion
     {
+        $current = $this->fresh();
+        if ($current?->governance_required || $current?->catalogue_review_required) {
+            throw new \RuntimeException('This Blueprint requires an independent change review before publication.');
+        }
+
         // Update or create the version snapshot (handles re-publishing)
         $version = $this->versions()->updateOrCreate(
             ['version' => $this->version],
@@ -147,8 +173,8 @@ class Blueprint extends Model
                 'maintenance_actions' => $this->maintenance_actions,
                 'workflow_checksum' => app(BlueprintWorkflowValidator::class)->checksum($this->workflow_definition),
                 'change_log' => null,
-                'created_by' => $userId,
-                'published_at' => $this->currentVersion?->published_at ?? now(),
+                'created_by' => null,
+                'published_at' => null,
             ]);
         }
 
@@ -156,6 +182,49 @@ class Blueprint extends Model
             'version' => $newVersion,
             'base_version' => $baseVersion,
             'status' => 'draft',
+        ]);
+
+        return $this;
+    }
+
+    public function nextMigrationVersion(): string
+    {
+        if (preg_match('/^(?<major>[0-9]+)\.(?<minor>[0-9]+)\.(?<patch>[0-9]+)$/D', $this->version, $matches) !== 1) {
+            throw new \RuntimeException('The Blueprint version is not valid semantic versioning format.');
+        }
+        $major = (int) $matches['major'];
+        $minor = (int) $matches['minor'];
+        $patch = (int) $matches['patch'];
+
+        return $patch < 9
+            ? "{$major}.{$minor}.".($patch + 1)
+            : "{$major}.".($minor + 1).'.0';
+    }
+
+    public function migrateDraftVersion(string $expectedVersion, ?int $userId = null): static
+    {
+        if ($this->status !== 'draft') {
+            throw new \RuntimeException('Only an editable draft can be migrated.');
+        }
+        if ($this->hasPendingReview()) {
+            throw new \RuntimeException('Withdraw the pending review before migrating its version.');
+        }
+        if (! hash_equals($this->version, $expectedVersion)) {
+            throw new \RuntimeException('The Blueprint version changed. Reload the Studio page before confirming the migration.');
+        }
+        $nextVersion = $this->nextMigrationVersion();
+        if ($this->versions()->where('version', $nextVersion)->exists()) {
+            throw new \RuntimeException("Blueprint version {$nextVersion} already exists.");
+        }
+        if ($userId !== null) {
+            $this->recordDraftContributor($userId);
+        }
+        $this->update([
+            'version' => $nextVersion,
+            'revision' => $this->revision + 1,
+            'validation_status' => 'not_validated',
+            'validated_at' => null,
+            'validated_by' => null,
         ]);
 
         return $this;

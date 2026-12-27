@@ -3,7 +3,6 @@
 namespace Database\Seeders;
 
 use App\Models\Blueprint;
-use App\Models\User;
 use App\Services\BlueprintWorkflowValidator;
 use App\Services\WorkflowDraftAssistant;
 use Illuminate\Database\Seeder;
@@ -12,8 +11,6 @@ class BlueprintSeeder extends Seeder
 {
     public function run(): void
     {
-        $adminId = User::where('email', 'admin@intelliconops.test')->value('id') ?? 1;
-
         $blueprints = [
             [
                 'name' => 'azure-linux-vm',
@@ -220,13 +217,13 @@ class BlueprintSeeder extends Seeder
         ];
 
         foreach ($blueprints as $blueprint) {
-            $bp = Blueprint::updateOrCreate(
+            $bp = Blueprint::firstOrCreate(
                 ['name' => $blueprint['name']],
-                array_merge($blueprint, ['status' => 'published'])
+                array_merge($blueprint, ['status' => 'published', 'catalogue_review_required' => true, 'governance_required' => true])
             );
 
             // Create the initial published version snapshot if none exist
-            if ($bp->versions()->count() === 0) {
+            if ($bp->wasRecentlyCreated) {
                 $bp->versions()->create([
                     'version' => $bp->version,
                     'status' => 'published',
@@ -235,7 +232,7 @@ class BlueprintSeeder extends Seeder
                     'ui_hints' => $bp->ui_hints,
                     'day2_actions' => $bp->day2_actions,
                     'change_log' => 'Initial published version.',
-                    'created_by' => $adminId,
+                    'created_by' => null,
                     'published_at' => now(),
                 ]);
             }
@@ -244,7 +241,7 @@ class BlueprintSeeder extends Seeder
         $linux = Blueprint::where('name', 'azure-linux-vm')->firstOrFail();
         $workflow = app(WorkflowDraftAssistant::class)->generate('Build an Ubuntu VM and configure it as an Nginx web server.');
         $workflowChecksum = app(BlueprintWorkflowValidator::class)->checksum($workflow);
-        $webServer = Blueprint::updateOrCreate(
+        $webServer = Blueprint::firstOrCreate(
             ['name' => 'azure-linux-web-server'],
             [
                 'label' => 'Linux Web Server',
@@ -252,6 +249,8 @@ class BlueprintSeeder extends Seeder
                 'description' => 'Provision an Ubuntu virtual machine, wait for SSH, configure Nginx through a versioned Ansible playbook, and verify the HTTP service.',
                 'version' => '1.0.0',
                 'status' => 'published',
+                'catalogue_review_required' => true,
+                'governance_required' => true,
                 'provider' => 'azure',
                 'icon' => 'bi-globe2',
                 'requires_approval' => true,
@@ -263,9 +262,12 @@ class BlueprintSeeder extends Seeder
                 'sort_order' => 1,
             ],
         );
-        $webServer->versions()->updateOrCreate(
-            ['version' => '1.0.0'],
+        if (! $webServer->wasRecentlyCreated) {
+            return;
+        }
+        $webServer->versions()->create(
             [
+                'version' => '1.0.0',
                 'status' => 'published',
                 'schema' => $webServer->schema,
                 'defaults' => $webServer->defaults,
@@ -274,7 +276,7 @@ class BlueprintSeeder extends Seeder
                 'workflow_definition' => $workflow,
                 'workflow_checksum' => $workflowChecksum,
                 'change_log' => 'Initial executable web-server workflow.',
-                'created_by' => $adminId,
+                'created_by' => null,
                 'published_at' => now(),
             ],
         );

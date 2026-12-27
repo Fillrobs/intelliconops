@@ -7,33 +7,51 @@ use App\Models\BlueprintAiGeneration;
 use App\Services\BlueprintCatalogueAccess;
 use App\Services\BlueprintDefinitionValidator;
 use App\Services\BlueprintDraftAssistant;
+use App\Services\BlueprintIacProjectionService;
+use App\Services\BlueprintSourceService;
 use App\Services\BlueprintWorkflowValidator;
 use App\Services\CloudWorker;
 use App\Services\IacBlueprintStandardizer;
-use App\Services\Knowledge\Policy\KnowledgePolicyEnforcer;
-use App\Services\Knowledge\Policy\PolicyApplicabilityContext;
 use App\Services\WorkflowDraftAssistant;
 use App\Support\Audit;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class BlueprintController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
+        abort_unless($request->user()->hasPermission('blueprints.view'), 403);
+        $token = $request->attributes->get('api_token');
+        abort_if($token && ! $token->hasPermission('blueprints.view'), 403);
         $blueprints = Blueprint::with('versions')
             ->orderBy('category')
             ->orderBy('sort_order')
             ->get()
             ->groupBy('category');
 
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'data' => $blueprints->flatten()->map(fn (Blueprint $blueprint) => [
+                    'id' => $blueprint->id,
+                    'name' => $blueprint->name,
+                    'label' => $blueprint->label,
+                    'category' => $blueprint->category,
+                    'provider' => $blueprint->provider,
+                    'status' => $blueprint->status,
+                    'version' => $blueprint->version,
+                ])->values(),
+            ]);
+        }
+
         return view('blueprints.index', compact('blueprints'));
     }
 
     public function create(Request $request, BlueprintDraftAssistant $assistant)
     {
-        abort_unless($request->user()->hasPermission('*'), 403);
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
 
         $provider = $request->get('provider', 'azure');
         $schemas = [
@@ -120,7 +138,7 @@ class BlueprintController extends Controller
 
     public function store(Request $request, BlueprintDefinitionValidator $definitionValidator, BlueprintWorkflowValidator $workflowValidator, IacBlueprintStandardizer $iacStandardizer)
     {
-        abort_unless($request->user()->hasPermission('*'), 403);
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
         $data = $request->validate([
             'name' => ['required', 'regex:/^[a-z][a-z0-9-]{2,63}$/', 'unique:blueprints,name'],
             'label' => ['required', 'string', 'max:128'],
@@ -179,6 +197,10 @@ class BlueprintController extends Controller
             'ui_hints' => ['order' => array_keys($schema['properties'])],
             'day2_actions' => array_values($data['day2_actions'] ?? []),
             'workflow_definition' => $workflow,
+            'governance_required' => true,
+            'catalogue_review_required' => true,
+            'draft_contributors' => [$request->user()->id],
+            'last_edited_by' => $request->user()->id,
         ]);
         $generation?->update(['blueprint_id' => $blueprint->id]);
         Audit::record('blueprint.created', $blueprint, null, [
@@ -191,7 +213,7 @@ class BlueprintController extends Controller
 
     public function generateBlueprintDraft(Request $request, BlueprintDraftAssistant $assistant)
     {
-        abort_unless($request->user()->hasPermission('*'), 403);
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
         $data = $request->validate([
             'prompt' => ['required', 'string', 'min:20', 'max:4000'],
             'provider' => ['required', Rule::in(array_keys($this->providerConfig()))],
@@ -279,9 +301,33 @@ class BlueprintController extends Controller
         ]);
     }
 
-    public function show(Blueprint $blueprint, BlueprintCatalogueAccess $catalogueAccess)
+    public function show(Request $request, Blueprint $blueprint, BlueprintCatalogueAccess $catalogueAccess, BlueprintSourceService $sources, BlueprintIacProjectionService $iacProjection)
     {
-        $blueprint->load('versions.creator');
+        abort_unless($request->user()->hasPermission('blueprints.view'), 403);
+        $token = $request->attributes->get('api_token');
+        abort_if($token && ! $token->hasPermission('blueprints.view'), 403);
+        $blueprint->load(['versions.creator', 'versions.approvedReview']);
+        $version = $blueprint->status === 'draft' ? null : $blueprint->currentVersion;
+        $source = $version?->source_bundle !== null ? $sources->fromVersion($version) : $sources->fromBlueprint($blueprint);
+        $openTofuProjection = $version
+            ? $iacProjection->forVersion($version, $source)
+            : $iacProjection->forDraft($blueprint, $source);
+        if ($request->expectsJson() || $request->is('api/*')) {
+            return response()->json([
+                'id' => $blueprint->id,
+                'name' => $blueprint->name,
+                'label' => $blueprint->label,
+                'status' => $blueprint->status,
+                'version' => $blueprint->version,
+                'provider' => $blueprint->provider,
+                'schema' => $blueprint->inputSchema(),
+                'output_schema' => $blueprint->output_schema
+                    ?? app(BlueprintDefinitionValidator::class)->emptyOutputSchema(),
+                'workflow_checksum' => $version?->workflow_checksum,
+                'bundle_checksum' => $version?->bundle_checksum,
+                'open_tofu' => $openTofuProjection,
+            ]);
+        }
         $schemaJson = json_encode($blueprint->inputSchema(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         $outputSchemaJson = json_encode($blueprint->output_schema ?? app(BlueprintDefinitionValidator::class)->emptyOutputSchema(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         $workflowJson = json_encode($blueprint->workflow_definition ?? ['version' => 1, 'steps' => []], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
@@ -312,13 +358,14 @@ class BlueprintController extends Controller
             'canInspectAiRequests',
             'eligibleCatalogueGroups',
             'aiGenerations',
+            'openTofuProjection',
         ));
     }
 
     public function update(Request $request, Blueprint $blueprint)
     {
-        abort_unless(auth()->user()->hasPermission('*'), 403);
-        abort_unless(in_array($blueprint->status, ['draft', 'published']), 409, 'Only draft or published blueprints can be edited.');
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
+        abort_unless($blueprint->status === 'draft', 409, 'Only drafts can be edited.');
 
         $data = $request->validate([
             'label' => ['required', 'string', 'max:128'],
@@ -345,110 +392,98 @@ class BlueprintController extends Controller
             }
         }
 
-        $blueprint->update([
-            'label' => $data['label'],
-            'description' => $data['description'] ?? $blueprint->description,
-            'icon' => $data['icon'] ?? $blueprint->icon,
-            'requires_approval' => $request->boolean('requires_approval'),
-            'defaults' => $defaults,
-            'schema' => $schema,
-        ]);
+        DB::transaction(function () use ($blueprint, $request, $data, $defaults, $schema) {
+            $locked = Blueprint::query()->lockForUpdate()->findOrFail($blueprint->id);
+            abort_unless($locked->status === 'draft' && ! $locked->hasPendingReview(), 409, 'Withdraw the pending review before editing.');
+            $locked->recordDraftContributor($request->user()->id);
+            $locked->update([
+                'label' => $data['label'],
+                'description' => $data['description'] ?? $blueprint->description,
+                'icon' => $data['icon'] ?? $blueprint->icon,
+                'requires_approval' => $request->boolean('requires_approval'),
+                'defaults' => $defaults,
+                'schema' => $schema,
+                'revision' => $locked->revision + 1,
+                'validation_status' => 'stale',
+                'validated_at' => null, 'validated_by' => null,
+            ]);
+        });
 
         return back()->with('success', "Blueprint '{$blueprint->label}' updated.");
     }
 
-    public function publish(
-        Request $request,
-        Blueprint $blueprint,
-        CloudWorker $worker,
-        IacBlueprintStandardizer $iacStandardizer,
-        KnowledgePolicyEnforcer $policyEnforcer,
-    ) {
-        abort_unless(auth()->user()->hasPermission('*'), 403);
+    public function publish(Request $request, Blueprint $blueprint)
+    {
+        abort_unless($request->user()->hasPermission('*'), 403);
 
-        if ($blueprint->workflow_definition !== null) {
-            $iacStandardizer->validate([
-                'requires_approval' => $blueprint->requires_approval,
-                'schema' => $blueprint->schema,
-                'defaults' => $blueprint->defaults,
-                'workflow_definition' => $blueprint->workflow_definition,
-            ], $blueprint->provider);
-            app(BlueprintWorkflowValidator::class)->validate($blueprint->workflow_definition);
-            try {
-                $validation = $worker->validateWorkflow($blueprint->workflow_definition);
-            } catch (\Throwable $exception) {
-                return back()->with('error', 'Workflow syntax validation could not complete: '.$exception->getMessage());
-            }
-            if (! ($validation['ok'] ?? false)) {
-                $failures = collect($validation['checks'] ?? [])
-                    ->where('status', 'fail')
-                    ->map(fn ($check) => ($check['name'] ?? $check['key'] ?? 'Workflow step').': '.str($check['message'] ?? 'Validation failed.')->squish())
-                    ->implode(' | ');
-
-                return back()->with(
-                    'error',
-                    str('Workflow syntax validation failed. '.$failures)->limit(3000)->toString()
-                );
-            }
-
-            $environment = is_string($blueprint->defaults['environment'] ?? null)
-                ? $blueprint->defaults['environment']
-                : null;
-            $policyEvidence = $policyEnforcer->enforce(
-                $blueprint->workflow_definition,
-                new PolicyApplicabilityContext(
-                    provider: $blueprint->provider,
-                    osFamily: 'linux',
-                    environment: $environment,
-                    resourceType: 'virtual_machine',
-                ),
-            );
-            Audit::record('blueprint.policy_validated', $blueprint, null, [
-                'stage' => 'publication',
-                'policy_evidence' => $policyEvidence,
-            ]);
+        if ($blueprint->status === 'draft') {
+            return back()->with('error', 'Validate and submit the draft for independent review in Blueprint Studio.');
         }
+        abort_unless($blueprint->status === 'deprecated', 409, 'Only a deprecated Blueprint can be restored.');
 
-        try {
-            $blueprint->publishVersion(
-                $request->input('changelog'),
-                $request->user()->id
-            );
-        } catch (\Throwable $e) {
-            return back()->with('error', $e->getMessage());
-        }
+        DB::transaction(function () use ($blueprint) {
+            $locked = Blueprint::query()->lockForUpdate()->findOrFail($blueprint->id);
+            abort_unless($locked->status === 'deprecated' && $locked->currentVersion?->approvedReview?->status === 'approved', 409, 'Submit this baseline for independent review through Catalogue Adoption before restoring it.');
+            $locked->transitionTo('published');
+        });
 
-        return back()->with('success', "Blueprint '{$blueprint->label}' v{$blueprint->version} published.");
+        return back()->with('success', 'Previously approved Blueprint version restored.');
     }
 
     public function createDraft(Request $request, Blueprint $blueprint)
     {
-        abort_unless($request->user()->hasPermission('*'), 403);
-        abort_unless(in_array($blueprint->status, ['published', 'deprecated']), 409, 'Only a published or deprecated blueprint can start a new draft.');
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
+        abort_unless(in_array($blueprint->status, ['published', 'deprecated', 'draft']), 409, 'Only an available Blueprint can start a version migration.');
         $data = $request->validate([
-            'version' => ['required', 'regex:/^[0-9]+\.[0-9]+\.[0-9]+$/', 'max:32'],
+            'confirm_version_migration' => ['accepted'],
+            'expected_version' => ['required', 'regex:/^[0-9]+\.[0-9]+\.[0-9]+$/', 'max:32'],
         ]);
-        abort_if($blueprint->versions()->where('version', $data['version'])->exists(), 422, 'That blueprint version already exists.');
+        abort_unless(hash_equals($blueprint->version, $data['expected_version']), 409, 'The Blueprint version changed. Reload Studio before confirming the migration.');
 
-        $before = $blueprint->only(['version', 'status']);
-        $blueprint->createNewDraft($data['version'], $request->user()->id);
-        Audit::record('blueprint.draft_created', $blueprint, $before, $blueprint->only(['version', 'status']));
+        $newVersion = DB::transaction(function () use ($blueprint, $request, $data) {
+            $locked = Blueprint::query()->lockForUpdate()->findOrFail($blueprint->id);
+            $before = $locked->only(['version', 'status', 'revision', 'base_version']);
+            if ($locked->status === 'draft') {
+                $locked->migrateDraftVersion($data['expected_version'], $request->user()->id);
+            } else {
+                abort_unless(in_array($locked->status, ['published', 'deprecated'], true), 409, 'The Blueprint cannot migrate from its current state.');
+                $nextVersion = $locked->nextMigrationVersion();
+                abort_if($locked->versions()->where('version', $nextVersion)->exists(), 422, "Blueprint version {$nextVersion} already exists.");
+                $locked->createNewDraft($nextVersion, $request->user()->id);
+                $locked->update([
+                    'governance_required' => true, 'draft_contributors' => [$request->user()->id],
+                    'last_edited_by' => $request->user()->id, 'revision' => $locked->revision + 1,
+                    'validation_status' => 'not_validated', 'validated_at' => null, 'validated_by' => null,
+                ]);
+            }
+            Audit::record('blueprint.version_migrated', $locked, $before, [
+                ...$locked->only(['version', 'status', 'revision', 'base_version']),
+                'confirmed_by' => $request->user()->id,
+            ]);
 
-        return back()->with('success', "Blueprint draft v{$data['version']} created.");
+            return $locked->version;
+        });
+
+        return redirect()->route('blueprints.studio', $blueprint)
+            ->with('success', "Version migration confirmed. Continue editing draft v{$newVersion}; the previous published version remains immutable.");
     }
 
     public function updateWorkflow(Request $request, Blueprint $blueprint, BlueprintWorkflowValidator $validator)
     {
-        abort_unless($request->user()->hasPermission('*'), 403);
+        abort_unless($request->user()->hasPermission('blueprints.author'), 403);
         abort_unless($blueprint->status === 'draft', 409, 'Create a new draft version before changing executable workflow content.');
         $data = $request->validate(['workflow_definition' => ['required', 'string', 'max:100000']]);
         $definition = $validator->decode($data['workflow_definition']);
-        $before = ['workflow_definition' => $blueprint->workflow_definition];
-        $blueprint->update(['workflow_definition' => $definition]);
-        Audit::record('blueprint.workflow_updated', $blueprint, $before, [
-            'workflow_definition' => $definition,
-            'workflow_checksum' => $validator->checksum($definition),
-        ]);
+        DB::transaction(function () use ($blueprint, $definition, $request, $validator) {
+            $locked = Blueprint::query()->lockForUpdate()->findOrFail($blueprint->id);
+            abort_unless($locked->status === 'draft' && ! $locked->hasPendingReview(), 409, 'Withdraw the pending review before editing.');
+            $before = ['workflow_definition' => $locked->workflow_definition];
+            $locked->recordDraftContributor($request->user()->id);
+            $locked->update(['workflow_definition' => $definition, 'revision' => $locked->revision + 1, 'validation_status' => 'stale', 'validated_at' => null, 'validated_by' => null]);
+            Audit::record('blueprint.workflow_updated', $locked, $before, [
+                'workflow_definition' => $definition, 'workflow_checksum' => $validator->checksum($definition),
+            ]);
+        });
 
         return back()->with('success', 'Executable workflow saved to this draft. Validate it before publication.');
     }

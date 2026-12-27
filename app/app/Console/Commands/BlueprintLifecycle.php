@@ -39,16 +39,13 @@ class BlueprintLifecycle extends Command
             return self::FAILURE;
         }
 
-        $isRepublish = $blueprint->status === 'deprecated';
-        $userId = (int) ($this->option('user') ?: 1);
-        $changelog = $this->option('changelog');
+        if ($blueprint->status !== 'deprecated' || $blueprint->currentVersion?->approvedReview?->status !== 'approved') {
+            $this->error('Independent approval is required. Use Blueprint Studio or Catalogue Adoption to submit the version.');
 
-        $version = $blueprint->publishVersion($changelog ?: ($isRepublish ? 'Re-published from deprecated.' : null), $userId);
-
-        $this->info("✓ Blueprint '{$blueprint->label}' v{$version->version} ".($isRepublish ? 're-' : '').'published.');
-        if ($changelog) {
-            $this->line("  Changelog: {$changelog}");
+            return self::FAILURE;
         }
+        $blueprint->transitionTo('published');
+        $this->info("Previously approved Blueprint '{$blueprint->label}' restored.");
 
         return self::SUCCESS;
     }

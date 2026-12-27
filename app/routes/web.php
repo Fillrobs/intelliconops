@@ -8,6 +8,7 @@ use App\Http\Controllers\AutomationCompositionController;
 use App\Http\Controllers\AutomationKnowledgeController;
 use App\Http\Controllers\AutomationWorkflowController;
 use App\Http\Controllers\BlueprintCatalogueController;
+use App\Http\Controllers\BlueprintChangeReviewController;
 use App\Http\Controllers\BlueprintController;
 use App\Http\Controllers\BlueprintMaintenanceController;
 use App\Http\Controllers\BlueprintStudioController;
@@ -149,14 +150,24 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::post('/workflow-runs/{run}/cancel', [AutomationWorkflowController::class, 'cancel'])->name('workflows.runs.cancel');
 
     Route::get('/blueprints', [BlueprintController::class, 'index'])->name('blueprints.index');
+    Route::get('/blueprint-adoption', [BlueprintChangeReviewController::class, 'adoption'])->name('blueprints.adoption.index');
+    Route::post('/blueprint-adoption/{version}', [BlueprintChangeReviewController::class, 'submitAdoption'])->name('blueprints.adoption.submit');
+    Route::get('/blueprint-reviews', [BlueprintChangeReviewController::class, 'index'])->name('blueprints.reviews.index');
+    Route::get('/blueprint-reviews/{review}', [BlueprintChangeReviewController::class, 'show'])->name('blueprints.reviews.show');
+    Route::get('/blueprint-reviews/{review}/module-source', [BlueprintChangeReviewController::class, 'moduleSource'])->middleware('throttle:30,1')->name('blueprints.reviews.module-source');
+    Route::post('/blueprint-reviews/{review}/{decision}', [BlueprintChangeReviewController::class, 'decide'])->whereIn('decision', ['approved', 'declined', 'withdrawn'])->name('blueprints.reviews.decide');
+    Route::post('/blueprints/{blueprint}/reviews', [BlueprintChangeReviewController::class, 'store'])->name('blueprints.reviews.store');
+    Route::post('/blueprints/{blueprint}/versions/{version}/revoke', [BlueprintChangeReviewController::class, 'revoke'])->name('blueprints.versions.revoke');
     Route::get('/blueprints/create', [BlueprintController::class, 'create'])->name('blueprints.create');
     Route::post('/blueprints', [BlueprintController::class, 'store'])->name('blueprints.store');
     Route::post('/blueprints/ai-draft', [BlueprintController::class, 'generateBlueprintDraft'])->middleware('throttle:10,1')->name('blueprints.ai-draft');
     Route::get('/blueprints/{blueprint}/studio', [BlueprintStudioController::class, 'show'])->name('blueprints.studio');
+    Route::get('/blueprints/{blueprint}/studio/module-source', [BlueprintStudioController::class, 'moduleSource'])->middleware('throttle:30,1')->name('blueprints.studio.module-source');
     Route::put('/blueprints/{blueprint}/studio', [BlueprintStudioController::class, 'update'])->name('blueprints.studio.update');
     Route::post('/blueprints/{blueprint}/studio/validate', [BlueprintStudioController::class, 'validateDraft'])->middleware('throttle:10,1')->name('blueprints.studio.validate');
     Route::post('/blueprints/{blueprint}/studio/ai-proposal', [BlueprintStudioController::class, 'aiProposal'])->middleware('throttle:10,1')->name('blueprints.studio.ai-proposal');
     Route::get('/blueprints/{blueprint}/versions/{version}/source', [BlueprintStudioController::class, 'versionSource'])->name('blueprints.versions.source');
+    Route::get('/blueprints/{blueprint}/versions/{version}/module-source', [BlueprintStudioController::class, 'versionModuleSource'])->middleware('throttle:30,1')->name('blueprints.versions.module-source');
     Route::get('/blueprints/{blueprint}', [BlueprintController::class, 'show'])->name('blueprints.show');
     Route::put('/blueprints/{blueprint}', [BlueprintController::class, 'update'])->name('blueprints.update');
     Route::post('/blueprints/{blueprint}/publish', [BlueprintController::class, 'publish'])->name('blueprints.publish');
@@ -221,6 +232,7 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::post('/orphans/cleanup-all', [OrphanController::class, 'cleanupAll'])->name('orphans.cleanup-all');
 
     Route::post('/jobs/{job}/approve', [ProvisioningJobController::class, 'approve'])->name('jobs.approve');
+    Route::post('/jobs/{job}/execution/{decision}', [ProvisioningJobController::class, 'executionDecision'])->whereIn('decision', ['released', 'declined'])->name('jobs.execution.decision');
     Route::post('/jobs/{job}/reject', [ProvisioningJobController::class, 'reject'])->name('jobs.reject');
     Route::put('/jobs/{job}/parameters', [ProvisioningJobController::class, 'updateParameters'])->name('jobs.parameters.update');
     Route::post('/jobs/{job}/retry', [ProvisioningJobController::class, 'retry'])->name('jobs.retry');
@@ -229,6 +241,8 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::post('/jobs/{job}/reconcile', [ProvisioningJobController::class, 'reconcile'])->name('jobs.reconcile');
     Route::post('/jobs/{job}/compensate', [ProvisioningJobController::class, 'compensate'])->name('jobs.compensate');
     Route::get('/jobs/{job}/source', [BlueprintStudioController::class, 'jobSource'])->name('jobs.source');
+    Route::get('/jobs/{job}/evidence', [ProvisioningJobController::class, 'evidence'])->name('jobs.evidence');
+    Route::get('/jobs/{job}/evidence/export', [ProvisioningJobController::class, 'evidence'])->name('jobs.evidence.export');
 
     Route::middleware('permission:cloud_accounts.view_any')->group(function () {
         // ── Cloud Targets (multi-provider infrastructure abstraction) ──────────
@@ -268,6 +282,9 @@ Route::middleware(['auth', 'active'])->group(function () {
         Route::post('/virtual-machines/{virtualMachine}/console', VmConsoleController::class)
             ->middleware('throttle:6,1')
             ->name('virtual-machines.console');
+        Route::post('/virtual-machines/{virtualMachine}/console/grant', [VmConsoleController::class, 'grant'])
+            ->middleware('throttle:6,1')
+            ->name('virtual-machines.console.grant');
         Route::get('/console/templates', [VmConsoleController::class, 'templates'])
             ->name('console.templates');
         Route::post('/virtual-machines/{virtualMachine}/maintenance/{action}', BlueprintMaintenanceController::class)
