@@ -1,6 +1,6 @@
 ARG OPENSSH_VERSION=10.6p2
 
-FROM python:3.12-slim AS openssh-client
+FROM python:3.15-slim AS openssh-client
 
 ARG OPENSSH_VERSION
 ARG OPENSSH_SHA256_BASE64=muRIcgkM8vBrPPn/FH5/FvMJZxNAdj7S+ZJIOYrinVs=
@@ -18,7 +18,7 @@ RUN ./configure --prefix=/usr/local --sysconfdir=/etc/ssh && \
     make -j"$(nproc)" && \
     make install
 
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ARG OPEN_TOFU_VERSION=1.13.12
 ARG TARGETARCH=amd64
